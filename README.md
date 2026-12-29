@@ -23,14 +23,28 @@ The people and files in these screenshots are made up.
 
 ## Install
 
-You need macOS 14 or later and Apple’s command line tools (`xcode-select --install`). Xcode is not required.
+You need macOS 14 or later.
+
+```bash
+brew install dw23q1/tap/backtrace
+backtrace
+```
+
+The first command builds the app on your Mac, which takes about a minute. The second opens it. After that, press ⌥N in any app.
+
+<details><summary>Without Homebrew</summary>
+
+You need Apple’s command line tools (`xcode-select --install`). Xcode is not required.
 
 ```bash
 git clone https://github.com/dw23q1/backtrace.git
 cd backtrace
 ./build.sh
 open ~/Applications/Backtrace.app
+alias backtrace=~/Applications/Backtrace.app/Contents/MacOS/backtrace   # for the command line
 ```
+
+</details>
 
 The first launch reads your existing history. After that it updates in the background, with no icon in the Dock or menu bar. If the shortcut does not work, open the app again to show the window. macOS may ask for access to Documents and Downloads, which Backtrace needs to check that files still exist and to show previews.
 
@@ -52,7 +66,6 @@ The first launch reads your existing history. After that it updates in the backg
 Agents can use the same index, so they can look for earlier work before redoing it.
 
 ```bash
-alias backtrace=~/Applications/Backtrace.app/Contents/MacOS/backtrace
 backtrace "kyoto web page last week"
 backtrace --artifacts "rental"     # files only; leave out the words to list recent ones
 backtrace --handoff "kyoto"        # brief for the top match
@@ -104,3 +117,7 @@ The window test is skipped by default, because it opens and closes the real wind
 | `Search.swift` | Ranking and handoff briefs |
 | `Store.swift` | SQLite index and settings |
 | `App.swift` | Interface |
+
+## License
+
+[MIT](LICENSE)
