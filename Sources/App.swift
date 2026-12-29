@@ -64,13 +64,11 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
             var g: [(String, [Item])] = [], chips: [String] = []
             if raw.isEmpty {
                 if scope != .artifacts {
-                    let w = s.waiting(limit: scope == .all ? 4 : 12)
+                    let w = s.waiting(limit: scope == .all ? 4 : 12), n = scope == .all ? 4 : 20
                     if !w.isEmpty { g.append(("Waiting for you", w.map { .talk($0) })) }
-                }
-                if scope == .talks {
-                    let r = s.latest(limit: 20); if !r.isEmpty { g.append(("Recent", r.map { .talk($0) })) }
-                } else if scope == .all {
-                    let r = s.recent(limit: 6); if !r.isEmpty { g.append(("Artifacts", r.map { .made($0) })) }
+                    let r = s.latest(limit: n + w.count).filter { t in !w.contains { $0.id == t.id } }.prefix(n)
+                    if !r.isEmpty { g.append(("Recent", r.map { .talk($0) })) }
+                    if scope == .all { let f = s.recent(limit: 6); if !f.isEmpty { g.append(("Artifacts", f.map { .made($0) })) } }
                 } else {
                     for m in s.recent(kind: kind, limit: 80) { // group by date
                         let h = bucket(m.ts)
@@ -585,6 +583,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         while Date() < end { if let e = app.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true) { app.sendEvent(e) } }
     }
     func press(_ code: Int, _ ch: String, _ f: NSEvent.ModifierFlags = []) {
+        if !d.panel.isKeyWindow { print("focus-lost before key \(code): another window took the keyboard") }
         app.postEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: UInt16(code))!, atStart: false); spin(0.25)
     }
     func hot() {
@@ -597,6 +596,8 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     check("field-focused", d.panel.firstResponder is NSTextView)
     let w = d.m.items.count; check("waiting-listed", d.m.groups.first?.0.hasPrefix("Waiting for you") == true)
     press(kVK_Delete, "\u{7f}", .command); check("dismiss", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
+    for _ in 0..<12 where d.m.isWaiting { d.m.dismiss(); spin(0.2) }
+    check("recent-without-waiting", d.m.groups.map { $0.0 } == ["Recent", "Artifacts"] && Set(d.m.items.map { $0.id }).count == d.m.items.count)
     press(kVK_Tab, "\t"); check("tab-artifacts", d.m.scope == .artifacts && d.m.items.contains { if case .made = $0 { return true }; return false } && !d.m.items.contains { if case .talk = $0 { return true }; return false })
     d.m.kind = .sheet; spin(0.3); check("kind-filter", d.m.items.isEmpty); d.m.kind = .all
     press(kVK_ANSI_3, "3", .command); check("cmd3-talks", d.m.scope == .talks && d.m.groups.contains { $0.0 == "Recent" }); press(kVK_ANSI_1, "1", .command)

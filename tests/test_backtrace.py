@@ -115,7 +115,7 @@ class Backtrace(unittest.TestCase):
             (self.proj / f"{sid}.jsonl").write_text("\n".join(self.msg(sid, str(i), "user", NOW - (2 if sid == Y else 6) * 86400 + i, f"第{i}次说水獭计划" if i < n else "别的事") for i in range(8)) + "\n")
         out = self.run_("水獭计划"); self.assertLess(out.index(Z), out.index(Y))
     def test_window_and_keyboard(self):
-        out = self.run_("--selftest"); self.assertEqual((out.count("ok "), out.count("FAIL")), (15, 0), out)
+        out = self.run_("--selftest"); self.assertEqual((out.count("ok "), out.count("FAIL")), (16, 0), out)
     def test_shell_quoting(self): self.assertIn("cd '/tmp/a'\\''b; rm -rf x' && codex resume", self.run_("阿尔帕卡接口"))
     def test_same_line_logged_twice(self):
         (self.proj.parent / "-q").mkdir(exist_ok=True)

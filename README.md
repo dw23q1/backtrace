@@ -18,7 +18,7 @@ The people and files in these screenshots are made up.
 
 ![The Artifacts view lists every file the agents made, grouped by date](docs/artifacts.png)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png"><img src="docs/home.png" alt="The first view: conversations waiting for a reply, then recent artifacts"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png"><img src="docs/home.png" alt="The first view: conversations waiting for a reply, recent conversations, then recent artifacts"></picture>
 
 ## Install
 
