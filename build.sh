@@ -17,12 +17,12 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>backtrace</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.2</string>
+<key>CFBundleShortVersionString</key><string>2.3</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDocumentsFolderUsageDescription</key><string>Backtrace checks whether files you made are still there or have moved, and shows a preview of the one you select.</string>
-<key>NSDownloadsFolderUsageDescription</key><string>Backtrace checks whether files you made are still there or have moved, and shows a preview of the one you select.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Backtrace checks whether files you made are still there or have moved, reads the text in documents your agents made so you can search it, and shows a preview of the one you select.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Backtrace checks whether files you made are still there or have moved, reads the text in documents your agents made so you can search it, and shows a preview of the one you select.</string>
 </dict></plist>
 P
 codesign --force --sign - "$app" 2>/dev/null

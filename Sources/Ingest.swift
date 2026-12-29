@@ -73,6 +73,9 @@ final class Ingest {
     }
     /// Applies the current cleaning rules to messages stored under older ones.
     private func reclean() {
+        // Saved output of an agent's own tools, listed by earlier versions
+        db.run("DELETE FROM used WHERE file IN(SELECT id FROM file WHERE path LIKE '%/tool-results/%')")
+        db.run("DELETE FROM file WHERE path LIKE '%/tool-results/%'")
         guard db.one("PRAGMA user_version") < 2 else { return }
         var bad: [Int] = [], changed: [(Int, String)] = [], touched = Set<Int>()
         db.run("SELECT id,sess,text FROM doc") { r in
@@ -111,7 +114,7 @@ final class Ingest {
     func file(_ path: String, _ s: Int, _ ts: Double, made: Bool, name: String? = nil) {
         let n = name ?? (path as NSString).lastPathComponent
         let ext = path.hasPrefix("http") ? "html" : (path as NSString).pathExtension.lowercased()
-        guard Ingest.deliver.contains(ext) || Ingest.code.contains(ext), !n.hasPrefix("."), !path.contains("/node_modules/"), !path.contains("/scratchpad/"),
+        guard Ingest.deliver.contains(ext) || Ingest.code.contains(ext), !n.hasPrefix("."), !path.contains("/node_modules/"), !path.contains("/scratchpad/"), !path.contains("/tool-results/"),
               !path.hasPrefix("/private/"), !path.hasPrefix("/tmp/"), !path.contains("/.git/") else { return }
         db.run("INSERT OR IGNORE INTO file(path,name,ext) VALUES(?,?,?)", [path, n, ext])
         if name != nil { db.run("UPDATE file SET name=? WHERE path=?", [n, path]) }

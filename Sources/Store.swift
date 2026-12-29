@@ -87,6 +87,8 @@ enum Config {
     static let moved = (raw["movedFolders"] as? [String: String] ?? [:]).map { (full($0.key), full($0.value)) }
     /// Conversations deleted in their own app are forgotten here too, unless this is set.
     static let keepDeleted = raw["keepDeleted"] as? Bool ?? false
+    /// Search inside documents. Turning this off also removes what was read.
+    static let readFiles = raw["searchInsideFiles"] as? Bool ?? true
     static let background = (raw["backgroundFolders"] as? [String] ?? []).map(full)
     private static let ignore = (raw["ignoreFoldersContaining"] as? [String] ?? []).filter { !$0.isEmpty }
     static func ignored(_ dir: String) -> Bool { ignore.contains { dir.contains($0) } }
@@ -111,6 +113,11 @@ func openStore() -> DB {
     CREATE INDEX IF NOT EXISTS used_s ON used(sess);
     CREATE TABLE IF NOT EXISTS mark(src TEXT PRIMARY KEY, pos REAL, size REAL);
     CREATE TABLE IF NOT EXISTS opened(path TEXT PRIMARY KEY, name TEXT, ext TEXT, at REAL);
+    CREATE TABLE IF NOT EXISTS body(id INTEGER PRIMARY KEY, path TEXT UNIQUE, at REAL, size REAL, n INT);
+    CREATE TABLE IF NOT EXISTS part(id INTEGER PRIMARY KEY, body INT, n INT, text TEXT);
+    CREATE INDEX IF NOT EXISTS part_b ON part(body);
+    CREATE VIRTUAL TABLE IF NOT EXISTS pfts USING fts5(t, content='', detail=none, tokenize='unicode61');
+    CREATE TABLE IF NOT EXISTS held(path TEXT PRIMARY KEY, real TEXT);
     CREATE TABLE IF NOT EXISTS dismissed(root TEXT PRIMARY KEY, at REAL);
     """)
     return db

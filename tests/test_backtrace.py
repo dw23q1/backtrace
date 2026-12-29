@@ -3,7 +3,7 @@
 Usage: python3 -B -m unittest discover -s tests
 Much of the sample data is Chinese on purpose: search has to handle both languages.
 """
-import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, tempfile, time, unittest
+import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, tempfile, time, unittest, zipfile
 
 BIN = os.environ.get("BACKTRACE_BIN", os.path.expanduser("~/Applications/Backtrace.app/Contents/MacOS/backtrace"))
 NOW = time.time()
@@ -188,6 +188,54 @@ class Backtrace(unittest.TestCase):
         out = run("--handoff", "zorilla")
         self.assertIn("my real words", out)
         for x in ("--run", "restarted", "heartbeat", "quiet"): self.assertNotIn(x, out)
+    def wrote(self, put, sid, *paths, age=2):
+        put(sid, ("user", "please do it", age), ("assistant", [{"type": "tool_use", "id": str(i), "name": "Write", "input": {"file_path": str(p), "content": "x"}} for i, p in enumerate(paths)], age))
+    def test_search_inside_files(self):
+        h, run, put = self.fresh(); w = h / "w"; w.mkdir()
+        def office(p, **parts):
+            with zipfile.ZipFile(p, "w") as z:
+                for n, x in parts.items(): z.writestr(n.replace("__", "/") + ".xml", x)
+        (w / "final.md").write_text("# 结论\n鸭嘴兽迁徙路线在三月改变。密码是：hunter2secret " + FAKE_KEY)
+        (w / "a.html").write_text("<title>x</title><style>.quollstyle{}</style><script>var quollscript</script><p>考<b>拉</b>体温记录</p>")
+        office(w / "b.docx", word__document="<w:p><w:r><w:t>袋</w:t></w:r><w:r><w:t>熊挖洞深度</w:t></w:r></w:p>")
+        office(w / "c.xlsx", xl__workbook='<sheets><sheet name="wallabysheet" sheetId="1"/></sheets>', xl__sharedStrings="<si><t>bandicoot count</t></si>")
+        office(w / "d.pptx", ppt__slides__slide1="<a:p><a:r><a:t>cassowary budget</a:t></a:r></a:p>")
+        self.wrote(put, A, *sorted(w.iterdir()))
+        for q, f in (("鸭嘴兽迁徙", "final.md"), ("考拉体温", "a.html"), ("袋熊挖洞", "b.docx"), ("wallabysheet", "c.xlsx"), ("bandicoot count", "c.xlsx"), ("cassowary budget", "d.pptx")):
+            self.assertIn(str(w / f), run(q), q)
+        self.assertIn("“", run("鸭嘴兽迁徙"), "shows the words that matched")
+        for q in ("quollstyle", "quollscript", "hunter2secret"): self.assertIn("Nothing found", run(q))
+        raw = lambda: b"".join(p.read_bytes() for p in (h / "Library/Application Support/Backtrace").iterdir())
+        self.assertNotIn(FAKE_KEY.encode(), raw()); self.assertNotIn(b"hunter2secret", raw())
+        (w / "final.md").write_text("针鼹食谱，已经改写"); self.assertIn("Nothing found", run("鸭嘴兽迁徙")); self.assertIn("final.md", run("针鼹食谱"))
+        (w / "d.pptx").unlink(); self.assertIn("Nothing found", run("cassowary budget"))
+        s = h / "Library/Application Support/Backtrace"; (s / "config.json").write_text('{"searchInsideFiles": false}')
+        self.assertIn("Nothing found", run("针鼹食谱"))
+        self.assertEqual(sqlite3.connect(s / "index.sqlite").execute("select count(*) from part").fetchone()[0], 0)
+    def test_weak_match_inside_does_not_win(self):
+        h, run, put = self.fresh(); w = h / "w"; w.mkdir()
+        (w / "vendor.md").write_text("Orats 的用户口碑与价格"); fs = [w / "vendor.md"]
+        for i in range(6): fs.append(w / f"n{i}.md"); fs[-1].write_text("评价方法说明，" * 5)
+        self.wrote(put, A, *fs)
+        out = run("--artifacts", "ORETS 用户评价"); self.assertIn("vendor.md", out.split("\n")[0])
+        # Talking about the mistake must not make it a word of its own
+        put(B, *[("user", f"note {i}: dictation wrote ORETS", 1) for i in range(8)]); put(F, *[("user", f"Orats quote {i}", 1) for i in range(90)])
+        self.assertIn("vendor.md", run("--artifacts", "ORETS 用户评价").split("\n")[0])
+    def test_opened_files_are_not_read(self):
+        h, run, put = self.fresh(); p = h / "lease.md"; p.write_text("dingoclause"); run("--index")
+        d = sqlite3.connect(h / "Library/Application Support/Backtrace/index.sqlite"); d.execute("INSERT INTO opened VALUES(?,?,?,?)", (str(p), "lease.md", "md", NOW)); d.commit(); d.close()
+        self.assertIn(str(p), run("lease")); self.assertIn("Nothing found", run("dingoclause"))
+    def test_date_in_name(self):
+        h, run, put = self.fresh(); w = h / "w"; (w / "2026-11-30").mkdir(parents=True); (w / "x").mkdir(); (w / "y").mkdir()
+        fs = [w / n for n in ("2026-11-30.pdf", "2026-11-03.pdf", "20261130_plan.md", "2026-11-30/audit.md", "x/audit.md", "y/audit.md", "v20261199.md")]
+        for f in fs: f.write_text("emu" if f.suffix == ".md" else "x")
+        self.wrote(put, A, *fs, age=1)  # all made on some other day
+        for q in ("11月30号 emu", "2026-11-30 emu", "2026年11月30日 emu", "Nov 30 emu"):
+            if time.strftime("%Y", time.gmtime(NOW)) != "2026" and "2026" not in q: continue
+            out = run("--artifacts", q).split("\n"); top = "\n".join(out[:2])
+            for f in ("20261130_plan.md", "2026-11-30/audit.md"): self.assertIn(f, top, q)
+        out = run("--artifacts", "11月30号 pdf"); self.assertIn("2026-11-30.pdf", out); self.assertNotIn("2026-11-03.pdf", out)
+        out = run("--artifacts", "emu audit"); self.assertIn("x/audit.md", out); self.assertIn("y/audit.md", out)
     def test_nothing_found(self): self.assertIn("Nothing found", self.run_("qzxwvk"))
     def test_z_incremental_and_readonly(self):
         self.assertIn("Added 0 messages", self.run_("--index")); now = self.digest(); self.assertEqual(self.before, {k: now[k] for k in self.before})

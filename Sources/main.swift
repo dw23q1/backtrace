@@ -6,11 +6,11 @@ let args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn
 func cli(_ a: [String]) -> Int32 {
     let db = openStore(), s = Search(db)
     if a[0] == "--index" {
-        let t = Date(), i = Ingest(db); i.all()
-        print("Added \(i.added) messages in \(String(format: "%.1f", Date().timeIntervalSince(t))) s. Total: \(db.one("SELECT count(*) FROM sess WHERE updated>0")) conversations, \(db.one("SELECT count(*) FROM doc")) messages, \(db.one("SELECT count(*) FROM file")) files")
+        let t = Date(), i = Ingest(db); i.all(); i.bodies()
+        print("Added \(i.added) messages in \(String(format: "%.1f", Date().timeIntervalSince(t))) s. Total: \(db.one("SELECT count(*) FROM sess WHERE updated>0")) conversations, \(db.one("SELECT count(*) FROM doc")) messages, \(db.one("SELECT count(*) FROM file")) files, \(db.one("SELECT count(*) FROM body")) read")
         return 0
     }
-    Ingest(db).all()
+    let i = Ingest(db); i.all(); i.bodies(budget: 1.5)
     if a[0] == "--waiting" {
         for t in s.waiting() { print("\(ago(t.updated))\t\(label(t.agent))\t\(t.title)\n\t\(Lex.oneLine(t.need, 160))") }
         return 0
@@ -27,7 +27,7 @@ func cli(_ a: [String]) -> Int32 {
     if handoff { guard let t = r.talks.first else { print("Nothing found"); return 1 }; print(s.handoff(t)); return 0 }
     if r.talks.isEmpty && r.made.isEmpty { print("Nothing found"); return 1 }
     if !r.made.isEmpty { print("Artifacts") }
-    for m in r.made { print("  \(m.name)  [\(m.whenText) · \(label(m.agent)) · \(m.talk)]\n    \(m.path)") }
+    for m in r.made { print("  \(m.name)  [\(m.whenText) · \(label(m.agent)) · \(m.talk)]\n    \(m.path)" + (m.quote.isEmpty ? "" : "\n    “\(m.quote)”")) }
     if !r.talks.isEmpty { print("Conversations") }
     for t in r.talks { print("  \(t.title)  [\(ago(t.updated)) · \(label(t.agent))]\n    \(t.quote)\n    \(resumeCommand(t) ?? "")") }
     return 0

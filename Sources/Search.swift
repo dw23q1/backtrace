@@ -5,7 +5,7 @@ struct Talk { // one conversation
     var need = "", dismissed = false, docID = 0, quote = "", role = "", score = 0.0
 }
 struct Made { // one artifact
-    var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false, opened = 0.0
+    var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false, opened = 0.0, quote = "", part = 0
     var when: Double { max(ts, opened) }
     var whenText: String { opened <= ts ? ago(ts) : "Opened " + (ago(opened).hasSuffix("day") ? ago(opened).lowercased() : ago(opened)) }
     var isWeb: Bool { path.hasPrefix("http") }
@@ -38,7 +38,7 @@ func isHousekeeping(_ path: String, _ name: String) -> Bool {
 struct Line { var role: String, text: String, ts: Double, hit: Bool }
 
 struct Query {
-    var words: [String] = [], grams: [String] = [], solid = Set<String>(), from = 0.0, to = Double.infinity, exts: Set<String> = [], timeLabel = "", typeLabel = ""
+    var words: [String] = [], grams: [String] = [], solid = Set<String>(), from = 0.0, to = Double.infinity, exts: Set<String> = [], timeLabel = "", typeLabel = "", exact = false
     var isEmpty: Bool { words.isEmpty && grams.isEmpty && timeLabel.isEmpty && exts.isEmpty }
 
     /// Words that carry no meaning in a search. Chinese has no spaces, so these are cut from the text; English ones are matched as whole words.
@@ -67,10 +67,11 @@ struct Query {
             s.replaceSubrange(Range(m.range, in: s)!, with: " ")
             return g
         }
-        func date(_ m: Int, _ d: Int) {
-            var c = cal.dateComponents([.year], from: now); c.month = m; c.day = d
+        func date(_ m: Int, _ d: Int, _ y: Int? = nil) {
+            var c = cal.dateComponents([.year], from: now); c.month = m; c.day = d; if let y { c.year = y }
             guard (1...31).contains(d), var a = cal.date(from: c) else { return }
-            if a > now { a = cal.date(byAdding: .year, value: -1, to: a)! }
+            exact = true
+            if a > now, y == nil { a = cal.date(byAdding: .year, value: -1, to: a)! }
             set(a, cal.date(byAdding: .day, value: 1, to: a)!, "\(d) \(Query.months[m - 1].capitalized)")
         }
         let week = cal.dateInterval(of: .weekOfYear, for: now)!.start, month = cal.dateInterval(of: .month, for: now)!.start
@@ -84,6 +85,7 @@ struct Query {
         else if take("上个?月|\\blast month\\b") != nil { set(cal.date(byAdding: .month, value: -1, to: month)!, month, "Last month") }
         else if take("这个?月|本月|\\bthis month\\b") != nil { set(month, day(1), "This month") }
         else if let g = take("([0-9]{1,3}) ?(?:天前|days? ago)"), let n = Int(g[1]) { set(day(-n - 1), day(-n + 2), "About \(n) days ago") }
+        else if let g = take("(?<![a-z0-9_-])(20[0-9]{2})(?:[-./]|年 ?)(1[0-2]|0?[1-9])(?:[-./]|月 ?)(3[01]|[12][0-9]|0?[1-9])[日号]?(?![a-z0-9_-])"), let y = Int(g[1]), let m = Int(g[2]), let d = Int(g[3]) { date(m, d, y) }
         else if let g = take("(1[0-2]|[1-9])月([0-9]{1,2})[日号]?"), let m = Int(g[1]), let d = Int(g[2]) { date(m, d) }
         else if let g = take("\\b(\(Query.months.joined(separator: "|")))[a-z]* ([0-9]{1,2})(?:st|nd|rd|th)?\\b"), let m = Query.months.firstIndex(of: g[1]), let d = Int(g[2]) { date(m + 1, d) }
         else if let g = take("\\b([0-9]{1,2})(?:st|nd|rd|th)? (?:of )?(\(Query.months.joined(separator: "|")))[a-z]*\\b"), let m = Query.months.firstIndex(of: g[2]), let d = Int(g[1]) { date(m + 1, d) }
@@ -159,7 +161,8 @@ final class Search {
         var names: [[String: Double]] = []
         var terms: [[(String, Double)]] = q.words.map { w in
             let n = db.one("SELECT count(*) FROM fts WHERE fts MATCH ?", ["t:\"\(w)\""])
-            let near = alike(w).map { ($0, n < 5 ? 0.85 : 0.35) }, same = Words.same(w).map { ($0, 0.7) }
+            // Misheard if hardly ever said, or if a word that sounds like it is ten times as common
+            let near = alike(w).map { o in (o, n < 5 || db.one("SELECT count(*) FROM fts WHERE fts MATCH ?", ["t:\"\(o)\""]) >= n * 10 ? 0.85 : 0.35) }, same = Words.same(w).map { ($0, 0.7) }
             names.append(Dictionary((near + same + [(w, 1)]).map { ($0.0, $0.1) }, uniquingKeysWith: max))
             return [("t:\"\(w)\"", 1.0)] + (near + same).map { ("t:\"\($0.0)\"", $0.1) }
         }
@@ -201,6 +204,43 @@ final class Search {
         if terms.isEmpty { // only a time or a type was given
             db.run("SELECT sess,max(ts),id FROM doc WHERE ts>=? AND ts<? AND role='user' GROUP BY sess", [q.from, min(q.to, 1e12)]) { agg[$0.int(0)] = Agg(cover: [], n: [], best: 0.5, doc: $0.int(2), ts: $0.dbl(1)) }
         }
+        // What is written inside each file, passage by passage: one passage that has every word beats words scattered over a long document
+        struct Inside { var best = 0.0; var part = 0; var sum = 0.0; var cover: [Double] }
+        var passages: [Int: (Int, Int, [Double])] = [:], pidf: [Double] = []
+        let count = Double(max(1, db.one("SELECT max(id) FROM part")))
+        for (i, alts) in terms.enumerated() {
+            var df = 0
+            for (m, w) in alts where m.hasPrefix("t:") {
+                db.run("SELECT p.id,p.body,p.n FROM pfts f JOIN part p ON p.id=f.rowid WHERE pfts MATCH ?", [String(m.dropFirst(2))]) { r in
+                    let id = r.int(0)
+                    if passages[id] == nil { passages[id] = (r.int(1), r.int(2), Array(repeating: 0, count: terms.count)) }
+                    if w > passages[id]!.2[i] { if passages[id]!.2[i] == 0 { df += 1 }; passages[id]!.2[i] = w }
+                }
+            }
+            let g = i - q.words.count
+            pidf.append(log(1 + count / Double(df + 1)) * (df == 0 ? 0.3 : 1) * (g >= 0 && !q.solid.contains(q.grams[g]) ? 0.35 : 1))
+        }
+        let psum = max(0.001, pidf.reduce(0, +))
+        var inside: [Int: Inside] = [:]
+        for (id, p) in passages {
+            var sc = zip(p.2, pidf).reduce(0) { $0 + $1.0 * $1.1 } / psum
+            if p.1 == 0 { sc *= 1.15 } // the opening says what the document is
+            var x = inside[p.0] ?? Inside(cover: Array(repeating: 0, count: terms.count))
+            x.sum += sc; for i in 0..<terms.count { x.cover[i] = max(x.cover[i], p.2[i]) }
+            if sc > x.best { x.best = sc; x.part = id }
+            inside[p.0] = x
+        }
+        var written: [String: (Double, Int, Double)] = [:]
+        if !inside.isEmpty {
+            db.run("SELECT h.path,b.id,b.n FROM held h JOIN body b ON b.path=h.real") { r in
+                guard let x = inside[r.int(1)] else { return }
+                let all = zip(x.cover, pidf).reduce(0) { $0 + $1.0 * $1.1 } / psum, n = Double(max(1, r.int(2)))
+                let s = 0.6 * x.best + 0.2 * all / (1 + 0.15 * log(n)) + 0.2 * min(x.best, 2 * x.sum / n)
+                // Sharing one or two everyday words with a file means nothing
+                if s > Search.floor { written[r.str(0)] = ((s - Search.floor) / (1 - Search.floor), x.part, s) }
+            }
+        }
+        let common = commonNames()
         let nowT = now.timeIntervalSince1970
         var talks: [Talk] = [], roots: [Int: String] = [:]
         db.run("SELECT id,agent,sid,title,cwd,updated,auto,need,desktop,root FROM sess") { r in
@@ -237,20 +277,25 @@ final class Search {
             inName /= sum
             let ctx = near[s]?.reduce(0.0) { m, d in abs(d.0 - ts) < 1500 ? max(m, d.1) : m } ?? 0
             let whole = near[s] != nil ? sessScore[s]!.score : 0
-            var sc = inName + 0.4 * ctx + 0.15 * whole // what a file is called says more than what was said near it
+            let (body, part, match) = written[path] ?? (0, 0, 0)
+            var sc = inName + 0.4 * ctx + 0.15 * whole + Search.bodyWeight * body // what a file is called says more than what was said near it
             if terms.isEmpty { sc = 0.5 + 0.3 * exp(-max(0, nowT - ts) / 1.8e6) }
-            if ts < q.from || ts >= q.to { sc *= 0.2 }
+            if !q.timeLabel.isEmpty {
+                // "The 16 December report" means the one about that day, whenever it was made
+                let day = Body.day(path), about = day.map { $0 >= q.from && $0 < q.to } ?? false, then = ts >= q.from && ts < q.to
+                if about { sc = sc * 1.25 + (q.exact ? 0.25 : 0) } else if !then { sc *= 0.2 } else if q.exact && day != nil { sc *= 0.5 }
+            }
             if r.int(5) == 1 { sc *= 1.15 }
             if !Paths.drop.isEmpty && path.hasPrefix(Paths.drop) { sc *= 1.1 }
             if path.hasPrefix("http") { sc *= 1.1 }
             if Ingest.code.contains(ext) { sc *= 0.35 }
-            if (ext == "md" || ext == "txt") && inName < 0.35 { sc *= 0.75 }
-            if isHousekeeping(path, name) { sc *= inName < 0.35 ? 0.3 : 0.7 }
+            if (ext == "md" || ext == "txt") && max(inName, match) < 0.45 { sc *= 0.75 }
+            if isHousekeeping(path, name) { sc *= max(inName, match) < 0.35 ? 0.3 : 0.7 }
             if sc < (q.exts.isEmpty ? 0.18 : 0.1) { return } // naming a file type already narrows things down
-            let shown = Search.shown(path, name)
+            let shown = Search.shown(path, name, common)
             let key = shown.lowercased()
             if let b = best[key], b.score >= sc { return }
-            best[key] = Made(path: path, name: shown, ext: ext, ts: ts, sess: s, talk: sessScore[s]?.title ?? "", agent: sessScore[s]?.agent ?? "", score: sc, named: inName > 0.05)
+            best[key] = Made(path: path, name: shown, ext: ext, ts: ts, sess: s, talk: sessScore[s]?.title ?? "", agent: sessScore[s]?.agent ?? "", score: sc, named: inName > 0.05 || body > 0.45, part: body > 0.3 && inName < 0.8 ? part : 0)
         }
         var made: [Made] = []
         var hunts = 0, loose = 0, perTalk: [Int: Int] = [:]
@@ -266,6 +311,7 @@ final class Search {
             db.run("SELECT u.sess,u.ts,s.title,s.agent FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.name=? AND (f.path=? OR ?) AND u.made=1 ORDER BY u.ts LIMIT 1",
                    [(m.path as NSString).lastPathComponent, m.path, p != m.path ? 1 : 0]) { m.sess = $0.int(0); m.ts = $0.dbl(1); m.talk = $0.str(2); m.agent = $0.str(3) }
             db.run("SELECT at FROM opened WHERE path=?", [p]) { m.opened = $0.dbl(0) }
+            if m.part > 0 { db.run("SELECT text FROM part WHERE id=?", [m.part]) { m.quote = Search.snippet($0.str(0), q) } }
             m.path = p; made.append(m); if !m.named { loose += 1; perTalk[from, default: 0] += 1 }
         }
         if let top = made.first?.score { made = made.filter { $0.score > top * 0.5 } }
@@ -277,6 +323,20 @@ final class Search {
             fill(&t, q); out.append(t)
         }
         return (q, out, made)
+    }
+
+    /// Compared with a full match on the file name.
+    private static let bodyWeight = 0.5
+    private static let floor = 0.3
+    private var commonCache: (Int, Set<String>) = (-1, [])
+    /// Names used in three or more folders, such as SPEC.md. Those are different files, not copies, so they need the folder to tell them apart.
+    private func commonNames() -> Set<String> {
+        let n = db.one("SELECT max(id) FROM file")
+        if commonCache.0 == n { return commonCache.1 }
+        var dirs: [String: Set<String>] = [:]
+        db.run("SELECT path,name FROM file") { r in dirs[r.str(1), default: []].insert(((r.str(0) as NSString).deletingLastPathComponent as NSString).lastPathComponent) }
+        commonCache = (n, Set(dirs.filter { $0.value.count >= 3 }.keys))
+        return commonCache.1
     }
 
     /// The original words around the match.
@@ -336,8 +396,8 @@ final class Search {
         return out
     }
     /// Files with their folder in front when the name alone says nothing.
-    private static func shown(_ path: String, _ name: String) -> String {
-        ["index.html", "report.html", "report.md", "report.pdf"].contains(name.lowercased()) ? ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent + "/" + name : name
+    private static func shown(_ path: String, _ name: String, _ common: Set<String> = []) -> String {
+        ["index.html", "report.html", "report.md", "report.pdf"].contains(name.lowercased()) || common.contains(name) ? ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent + "/" + name : name
     }
     /// Files the user opened, newest first, whether or not an agent made them.
     func opened(kind: Kind = .all, days: Double = 30, limit: Int) -> [Made] {

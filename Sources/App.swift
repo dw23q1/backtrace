@@ -58,8 +58,11 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
         work { _, i in
             i.all(); let n = i.added
             DispatchQueue.main.async { self.busy = false; if n > 0 { self.ask(keep: true) } }
+            // Reading documents can take a while the first time, so it gets its own queue and connection and never holds up a search
+            self.reading.async { Ingest(openStore()).bodies() }
         }
     }
+    private let reading = DispatchQueue(label: "backtrace.reading", qos: .utility)
     func ask(keep: Bool = false) {
         turn += 1
         let my = turn, raw = text.trimmingCharacters(in: .whitespacesAndNewlines), held = keep ? current?.id : nil, scope = scope, kind = kind
@@ -433,6 +436,9 @@ struct Preview: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(f.name).font(.title2.weight(.semibold)).textSelection(.enabled)
             Text(f.isWeb ? f.path : tilde(f.path)).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        if !f.quote.isEmpty {
+            card { Label("In this file", systemImage: "text.magnifyingglass").font(.callout.weight(.semibold)).foregroundStyle(.secondary); Text(f.quote).lineSpacing(3).textSelection(.enabled) }
         }
         if let l = m.lines.first {
             card {
