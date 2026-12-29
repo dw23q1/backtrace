@@ -3,7 +3,7 @@
 Usage: python3 -B -m unittest discover -s tests
 Much of the sample data is Chinese on purpose: search has to handle both languages.
 """
-import hashlib, json, os, pathlib, sqlite3, subprocess, tempfile, time, unittest
+import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, tempfile, time, unittest
 
 BIN = os.environ.get("BACKTRACE_BIN", os.path.expanduser("~/Applications/Backtrace.app/Contents/MacOS/backtrace"))
 NOW = time.time()
@@ -114,8 +114,12 @@ class Backtrace(unittest.TestCase):
         for sid, n in ((Y, 1), (Z, 8)):
             (self.proj / f"{sid}.jsonl").write_text("\n".join(self.msg(sid, str(i), "user", NOW - (2 if sid == Y else 6) * 86400 + i, f"第{i}次说水獭计划" if i < n else "别的事") for i in range(8)) + "\n")
         out = self.run_("水獭计划"); self.assertLess(out.index(Z), out.index(Y))
+    @unittest.skipUnless(os.environ.get("BACKTRACE_WINDOW_TEST") == "1", "opens a real window and takes the keyboard; ask whoever is using the Mac, then set BACKTRACE_WINDOW_TEST=1")
     def test_window_and_keyboard(self):
-        out = self.run_("--selftest"); self.assertEqual((out.count("ok "), out.count("FAIL")), (16, 0), out)
+        for _ in range(3):  # someone using the Mac can take the keyboard away; only then is another try fair
+            shutil.rmtree(self.home / "Library", ignore_errors=True); self.run_("--index"); out = self.run_("--selftest")
+            if "focus-lost" not in out: break
+        self.assertEqual((out.count("ok "), out.count("FAIL")), (17, 0), out)
     def test_shell_quoting(self): self.assertIn("cd '/tmp/a'\\''b; rm -rf x' && codex resume", self.run_("阿尔帕卡接口"))
     def test_same_line_logged_twice(self):
         (self.proj.parent / "-q").mkdir(exist_ok=True)

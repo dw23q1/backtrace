@@ -26,7 +26,7 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
     @Published var chips: [String] = []
     @Published var toast = ""
     @Published var busy = false
-    var hide: () -> Void = {}
+    var hide: () -> Void = {}, settings: () -> Void = {}
     var items: [Item] { groups.flatMap { $0.1 } }
     var current: Item? { items.indices.contains(sel) ? items[sel] : nil }
 
@@ -252,7 +252,10 @@ struct Root: View {
     }
     var bar: some View {
         HStack(spacing: 4) {
-            if m.toast.isEmpty { Text("Backtrace").font(.callout.weight(.medium)).foregroundStyle(.tertiary) }
+            if m.toast.isEmpty {
+                Button(action: m.settings) { Image(systemName: "gearshape").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary).frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
+            }
             else { Label(m.toast, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.secondary) }
             Spacer()
             switch m.current {
@@ -265,7 +268,7 @@ struct Root: View {
                 Key(f.isWeb ? "Copy Link" : "Copy Path", "⌘C", m.copy); Key("Open", "↩", m.open)
             case nil: EmptyView()
             }
-        }.padding(.leading, 20).padding(.trailing, 10).frame(height: 40)
+        }.padding(.leading, m.toast.isEmpty ? 14 : 20).padding(.trailing, 10).frame(height: 40)
     }
 }
 
@@ -452,7 +455,7 @@ struct Preview: View {
     }
 }
 
-// MARK: Window, hotkey, menu bar
+// MARK: Window, hotkey, settings
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
@@ -462,7 +465,8 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     let m = Model()
-    var panel: Panel!, bar: NSStatusItem!, ref: EventHotKeyRef?, hotOK = true, showNow = false
+    let menu = NSMenu()
+    var panel: Panel!, ref: EventHotKeyRef?, hotOK = true, showNow = false, menuOpened = false
     static var shared: App!
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -474,9 +478,8 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         panel.contentView = NSHostingView(rootView: Root(m: m))
         m.hide = { [weak self] in self?.panel.orderOut(nil) }
 
-        bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        bar.button?.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: "Backtrace")
-        let menu = NSMenu(); menu.delegate = self; bar.menu = menu
+        m.settings = { [weak self] in self?.settings() }
+        menu.delegate = self
 
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in DispatchQueue.main.async { App.shared.toggle() }; return noErr }, 1, &spec, nil, nil)
@@ -484,7 +487,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in MainActor.assumeIsolated { self.key(e) } ? nil : e }
         m.start()
         Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { _ in Task { @MainActor in if !self.panel.isVisible { self.m.refresh() } } }
-        if showNow { show() }
+        if showNow || !hotOK { show(); warn() } // without a working shortcut there would be no sign of the app
     }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return false }
 
@@ -494,6 +497,13 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         hotOK = RegisterEventHotKey(UInt32(h.code), UInt32(h.mods), EventHotKeyID(signature: 0x4254524B, id: 1), GetApplicationEventTarget(), 0, &ref) == noErr
         UserDefaults.standard.set(i, forKey: "hot")
     }
+    func warn() { if !hotOK { m.flash("Shortcut is used by another app") } }
+    /// The app has no menu bar icon, so its options live in the search window.
+    func settings() {
+        guard panel.isVisible else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: panel.frame.minX + 14, y: panel.frame.minY + 4), in: nil)
+    }
+    func menuWillOpen(_ menu: NSMenu) { menuOpened = true }
     func toggle() { panel.isVisible ? panel.orderOut(nil) : show() }
     func show() {
         let s = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!
@@ -522,6 +532,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         case kVK_ANSI_2: m.scope = .artifacts
         case kVK_ANSI_3: m.scope = .talks
         case kVK_ANSI_W: panel.orderOut(nil)
+        case kVK_ANSI_Comma: settings()
         default: return false
         }
         return true
@@ -530,16 +541,13 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ t: String, _ a: Selector?, on: Bool = false, tag: Int = 0) { let i = NSMenuItem(title: t, action: a, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off; i.tag = tag; menu.addItem(i) }
-        add("Open Backtrace", #selector(menuShow))
-        menu.addItem(.separator())
         let cur = UserDefaults.standard.integer(forKey: "hot")
         for (i, h) in hots.enumerated() { add("Shortcut " + h.name + (i == cur && !hotOK ? " (used by another app)" : ""), #selector(menuHot(_:)), on: i == cur, tag: i) }
         menu.addItem(.separator())
         add("Open at Login", #selector(menuLogin), on: SMAppService.mainApp.status == .enabled)
-        add("Quit", #selector(menuQuit))
+        add("Quit Backtrace", #selector(menuQuit))
     }
-    @objc func menuShow() { show() }
-    @objc func menuHot(_ i: NSMenuItem) { bind(i.tag) }
+    @objc func menuHot(_ i: NSMenuItem) { bind(i.tag); warn() }
     @objc func menuQuit() { NSApp.terminate(nil) }
     @objc func menuLogin() {
         do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } }
@@ -583,7 +591,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         while Date() < end { if let e = app.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true) { app.sendEvent(e) } }
     }
     func press(_ code: Int, _ ch: String, _ f: NSEvent.ModifierFlags = []) {
-        if !d.panel.isKeyWindow { print("focus-lost before key \(code): another window took the keyboard") }
+        if !d.panel.isKeyWindow { print("focus-lost before key \(code): another window has the keyboard") }
         app.postEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: UInt16(code))!, atStart: false); spin(0.25)
     }
     func hot() {
@@ -596,8 +604,9 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     check("field-focused", d.panel.firstResponder is NSTextView)
     let w = d.m.items.count; check("waiting-listed", d.m.groups.first?.0.hasPrefix("Waiting for you") == true)
     press(kVK_Delete, "\u{7f}", .command); check("dismiss", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
-    for _ in 0..<12 where d.m.isWaiting { d.m.dismiss(); spin(0.2) }
-    check("recent-without-waiting", d.m.groups.map { $0.0 } == ["Recent", "Artifacts"] && Set(d.m.items.map { $0.id }).count == d.m.items.count)
+    for _ in 0..<12 where d.m.isWaiting { d.m.dismiss(); spin(0.3) }
+    let seen = d.m.groups.map { $0.0 }; if seen != ["Recent", "Artifacts"] { print("saw \(seen), scope \(d.m.scope), text '\(d.m.text)', visible \(d.panel.isVisible)") }
+    check("recent-without-waiting", seen == ["Recent", "Artifacts"] && Set(d.m.items.map { $0.id }).count == d.m.items.count)
     press(kVK_Tab, "\t"); check("tab-artifacts", d.m.scope == .artifacts && d.m.items.contains { if case .made = $0 { return true }; return false } && !d.m.items.contains { if case .talk = $0 { return true }; return false })
     d.m.kind = .sheet; spin(0.3); check("kind-filter", d.m.items.isEmpty); d.m.kind = .all
     press(kVK_ANSI_3, "3", .command); check("cmd3-talks", d.m.scope == .talks && d.m.groups.contains { $0.0 == "Recent" }); press(kVK_ANSI_1, "1", .command)
@@ -608,6 +617,9 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     d.m.sel = d.m.items.firstIndex { if case .talk = $0 { return true }; return false } ?? 0
     press(kVK_Return, "\r"); check("enter-resumes", opened.last?.hasSuffix("resume.command") == true || opened.last?.hasPrefix("claude://resume?session=") == true); check("hides-after-open", !d.panel.isVisible)
     hot(); d.m.text = "课程精华 网页"; spin(0.6); press(kVK_Return, "\r"); check("enter-opens-file", opened.last?.hasSuffix(".html") == true)
-    hot(); press(kVK_Escape, "\u{1b}"); check("escape-hides", !d.panel.isVisible)
+    hot()
+    RunLoop.main.add(Timer(timeInterval: 0.6, repeats: false) { _ in MainActor.assumeIsolated { d.menu.cancelTracking() } }, forMode: .eventTracking)
+    press(kVK_ANSI_Comma, ",", .command); check("settings-menu", d.menuOpened && d.menu.items.last?.title == "Quit Backtrace" && d.panel.isVisible)
+    press(kVK_Escape, "\u{1b}"); check("escape-hides", !d.panel.isVisible)
     pb.clearContents(); if let old { pb.setString(old, forType: .string) }
 }

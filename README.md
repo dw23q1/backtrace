@@ -31,19 +31,20 @@ cd backtrace
 open ~/Applications/Backtrace.app
 ```
 
-The first launch reads your existing history. After that it updates in the background. macOS may ask for access to Documents and Downloads, which Backtrace needs to check that files still exist and to show previews.
+The first launch reads your existing history. After that it updates in the background, with no icon in the Dock or menu bar. If the shortcut does not work, open the app again to show the window. macOS may ask for access to Documents and Downloads, which Backtrace needs to check that files still exist and to show previews.
 
 ## Keys
 
 | Key | Action |
 |---|---|
-| ⌥N | Show or hide. You can change it in the menu bar icon |
+| ⌥N | Show or hide. You can change it in Settings |
 | Tab, or ⌘1 ⌘2 ⌘3 | Switch between All, Artifacts and Conversations |
 | ↩ | Open the file or resume the conversation |
 | ⌘↩ | Go to the conversation a file came from |
 | ⌘C | Copy the file path, or the handoff brief |
 | ⌘R | Show in Finder |
 | ⌘⌫ | Dismiss a conversation that is waiting |
+| ⌘, | Settings: shortcut, open at login, quit |
 
 ## Command line
 
@@ -93,7 +94,7 @@ python3 -B -m unittest discover -s tests   # fake home folder; never touches you
 python3 scripts/demo.py                    # rebuild the screenshots from made-up data
 ```
 
-The window test needs an unlocked screen and takes keyboard focus for a few seconds.
+The window test is skipped by default, because it opens and closes the real window and takes the keyboard. Set `BACKTRACE_WINDOW_TEST=1` to run it when nobody is using the Mac.
 
 | File | Job |
 |---|---|
