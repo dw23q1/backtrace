@@ -5,7 +5,9 @@ struct Talk { // one conversation
     var need = "", docID = 0, quote = "", role = "", score = 0.0
 }
 struct Made { // one artifact
-    var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false
+    var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false, opened = 0.0
+    var when: Double { max(ts, opened) }
+    var whenText: String { opened <= ts ? ago(ts) : "Opened " + (ago(opened).hasSuffix("day") ? ago(opened).lowercased() : ago(opened)) }
     var isWeb: Bool { path.hasPrefix("http") }
 }
 enum Kind: String, CaseIterable, Identifiable {
@@ -205,7 +207,7 @@ final class Search {
         for t in talks.prefix(60) { near[t.id] = [] }
         for (id, h) in hits where near[h.sess] != nil { near[h.sess]!.append((h.ts, docScore[id]!)) }
         var best: [String: Made] = [:]
-        db.run("SELECT f.path,f.name,f.ext,u.sess,u.ts,u.made FROM file f JOIN used u ON u.file=f.id") { r in
+        db.run("SELECT f.path,f.name,f.ext,u.sess,u.ts,u.made FROM file f JOIN used u ON u.file=f.id UNION ALL SELECT path,name,ext,0,at,0 FROM opened") { r in
             let path = r.str(0), name = r.str(1), ext = r.str(2), s = r.int(3), ts = r.dbl(4)
             if !q.exts.isEmpty && !q.exts.contains(ext) { return }
             if kind != .all && !kind.exts.contains(ext) { return }
@@ -225,8 +227,7 @@ final class Search {
             if ext == "md" || ext == "txt" { sc *= 0.75 }
             if isHousekeeping(path, name) { sc *= 0.3 }
             if sc < 0.18 { return }
-            let generic = ["index.html", "report.html", "report.md", "report.pdf"].contains(name.lowercased())
-            let shown = generic ? ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent + "/" + name : name
+            let shown = Search.shown(path, name)
             let key = shown.lowercased()
             if let b = best[key], b.score >= sc { return }
             best[key] = Made(path: path, name: shown, ext: ext, ts: ts, sess: s, talk: sessScore[s]?.title ?? "", agent: sessScore[s]?.agent ?? "", score: sc, named: inName > 0)
@@ -244,6 +245,7 @@ final class Search {
             // Point to the conversation that first made it, not later ones that looked for it or edited it
             db.run("SELECT u.sess,u.ts,s.title,s.agent FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.name=? AND (f.path=? OR ?) AND u.made=1 ORDER BY u.ts LIMIT 1",
                    [(m.path as NSString).lastPathComponent, m.path, p != m.path ? 1 : 0]) { m.sess = $0.int(0); m.ts = $0.dbl(1); m.talk = $0.str(2); m.agent = $0.str(3) }
+            db.run("SELECT at FROM opened WHERE path=?", [p]) { m.opened = $0.dbl(0) }
             m.path = p; made.append(m); if !m.named { loose += 1; perTalk[from, default: 0] += 1 }
         }
         if let top = made.first?.score { made = made.filter { $0.score > top * 0.6 } }
@@ -312,6 +314,30 @@ final class Search {
         for i in out.indices where out[i].title.isEmpty { out[i].title = Lex.oneLine(firstAsk(out[i].id), 30) }
         return out
     }
+    /// Files with their folder in front when the name alone says nothing.
+    private static func shown(_ path: String, _ name: String) -> String {
+        ["index.html", "report.html", "report.md", "report.pdf"].contains(name.lowercased()) ? ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent + "/" + name : name
+    }
+    /// Files the user opened, newest first, whether or not an agent made them.
+    func opened(kind: Kind = .all, days: Double = 30, limit: Int) -> [Made] {
+        var out: [Made] = []
+        db.run("SELECT path,name,ext,at FROM opened WHERE at>? ORDER BY at DESC", [Date().timeIntervalSince1970 - days * 86400]) { r in
+            guard out.count < limit, kind.exts.contains(r.str(2)), Files.locate(r.str(0)) == r.str(0) else { return }
+            out.append(Made(path: r.str(0), name: Search.shown(r.str(0), r.str(1)), ext: r.str(2), opened: r.dbl(3)))
+        }
+        for i in out.indices {
+            db.run("SELECT u.sess,u.ts,coalesce(s.title,''),coalesce(s.agent,'') FROM file f JOIN used u ON u.file=f.id LEFT JOIN sess s ON s.id=u.sess WHERE f.path=? AND u.made=1 AND coalesce(s.auto,0)=0 ORDER BY u.ts DESC LIMIT 1", [out[i].path]) { out[i].sess = $0.int(0); out[i].ts = $0.dbl(1); out[i].talk = $0.str(2); out[i].agent = $0.str(3) }
+            borrow(&out[i])
+        }
+        return out
+    }
+    /// Copies in the delivery folder have no conversation of their own; use the original's.
+    private func borrow(_ m: inout Made) {
+        guard m.sess == 0 else { return }
+        var b = m
+        db.run("SELECT u.sess,s.title,s.agent,u.ts FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.name=? AND u.made=1 ORDER BY u.ts DESC LIMIT 1", [m.name]) { b.sess = $0.int(0); b.talk = $0.str(1); b.agent = $0.str(2); if b.ts == 0 { b.ts = $0.dbl(3) } }
+        m = b
+    }
     func recent(kind: Kind? = nil, limit: Int = 6) -> [Made] {
         var out: [Made] = [], seen = Set<String>()
         // The first page shows finished files only; the Artifacts page adds notes and images
@@ -319,16 +345,18 @@ final class Search {
         db.run("SELECT f.path,f.name,f.ext,max(u.ts),u.sess,coalesce(s.title,''),coalesce(s.agent,'') FROM file f JOIN used u ON u.file=f.id LEFT JOIN sess s ON s.id=u.sess WHERE u.made=1 AND coalesce(s.auto,0)=0 AND f.ext IN(\(good)) GROUP BY f.id ORDER BY 4 DESC LIMIT 1500") { r in
             guard out.count < limit, !seen.contains(r.str(0)), !isHousekeeping(r.str(0), r.str(1)), let p = Files.locate(r.str(0)) else { return }
             guard seen.insert(p).inserted else { return }
-            let generic = ["index.html", "report.html", "report.md", "report.pdf"].contains(r.str(1).lowercased())
-            let shown = generic ? ((p as NSString).deletingLastPathComponent as NSString).lastPathComponent + "/" + r.str(1) : r.str(1)
+            let shown = Search.shown(p, r.str(1))
             guard seen.insert("n:" + shown).inserted else { return }
             out.append(Made(path: p, name: shown, ext: r.str(2), ts: r.dbl(3), sess: r.int(4), talk: r.str(5), agent: r.str(6)))
         }
-        // Copies in the delivery folder have no conversation of their own; borrow the original's
-        for i in out.indices where out[i].sess == 0 {
-            db.run("SELECT u.sess,s.title,s.agent FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.name=? AND u.made=1 ORDER BY u.ts DESC LIMIT 1", [out[i].name]) { out[i].sess = $0.int(0); out[i].talk = $0.str(1); out[i].agent = $0.str(2) }
+        for i in out.indices { borrow(&out[i]) }
+        // An opened file moves up to the time it was opened. One copy of each name is enough, as above.
+        for o in opened(kind: kind ?? .all, limit: limit).reversed() {
+            if let i = out.firstIndex(where: { $0.path == o.path }) { out[i].opened = o.opened }
+            else if let i = out.firstIndex(where: { $0.name == o.name }) { if o.opened > out[i].when { out[i] = o } }
+            else { out.append(o) }
         }
-        return out
+        return Array(out.sorted { $0.when > $1.when }.prefix(limit))
     }
     func latest(limit: Int) -> [Talk] {
         var out: [Talk] = [], seen = Set<String>()

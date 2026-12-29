@@ -108,6 +108,7 @@ func openStore() -> DB {
     CREATE TABLE IF NOT EXISTS used(file INT, sess INT, ts REAL, made INT, PRIMARY KEY(file, sess));
     CREATE INDEX IF NOT EXISTS used_s ON used(sess);
     CREATE TABLE IF NOT EXISTS mark(src TEXT PRIMARY KEY, pos REAL, size REAL);
+    CREATE TABLE IF NOT EXISTS opened(path TEXT PRIMARY KEY, name TEXT, ext TEXT, at REAL);
     CREATE TABLE IF NOT EXISTS dismissed(root TEXT PRIMARY KEY, at REAL);
     """)
     return db

@@ -130,6 +130,23 @@ class Backtrace(unittest.TestCase):
         for p in ps: self.assertEqual((p.communicate(timeout=30)[1], p.returncode), ("", 0))
     def test_artifacts_list(self):
         self.assertIn(str(self.report), self.run_("--artifacts")); self.assertIn(str(self.report), self.run_("--artifacts", "网课"))
+    def test_opened_files(self):
+        """Files opened in any app show up by the time they were opened. Spotlight cannot see the fake home, so its records are written by hand."""
+        mine, gone = self.home / "work/租约扫描.pdf", self.home / "work/已删除.pdf"; mine.write_text("x")
+        old = self.home / "work/很久以前.pdf"; old.write_text("x")
+        d = sqlite3.connect(self.home / "Library/Application Support/Backtrace/index.sqlite", timeout=10)
+        try:
+            d.executemany("INSERT INTO opened VALUES(?,?,?,?)", [(str(p), p.name, p.suffix[1:], at) for p, at in ((self.report, NOW - 60), (mine, NOW - 30), (gone, NOW), (old, NOW - 40 * 86400))]); d.commit()
+            out = self.run_("--artifacts").splitlines()
+            self.assertIn("Opened today\tLocal file\t租约扫描.pdf", out[0]); self.assertIn("Opened today\tClaude\t课程精华.html", out[1])
+            self.assertEqual(sum("课程精华.html" in l for l in out), 1)
+            self.assertNotIn("已删除", "\n".join(out)); self.assertNotIn("很久以前", "\n".join(out))
+            self.assertIn(str(mine), self.run_("租约扫描"))
+            shown = dict(l.split(": ", 1) for l in self.run_("--snapshot", str(self.home / "s.png"), "light").splitlines() if ": " in l)
+            self.assertTrue(shown["Recent"].startswith("租约扫描.pdf (Opened today) | 课程精华.html (Opened today) | "), shown)
+            self.assertGreaterEqual(shown["Recent"].count(" | "), 4, shown)  # conversations keep their places
+            self.assertTrue(shown["Artifacts"].startswith("租约扫描.pdf"), shown)
+        finally: d.execute("DELETE FROM opened"); d.commit(); d.close(); mine.unlink(); old.unlink()
     def test_nothing_found(self): self.assertIn("Nothing found", self.run_("qzxwvk"))
     def test_z_incremental_and_readonly(self):
         self.assertIn("Added 0 messages", self.run_("--index")); now = self.digest(); self.assertEqual(self.before, {k: now[k] for k in self.before})

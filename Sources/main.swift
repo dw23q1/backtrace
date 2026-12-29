@@ -17,7 +17,7 @@ func cli(_ a: [String]) -> Int32 {
     }
     if a[0] == "--artifacts" {
         let w = a.dropFirst().joined(separator: " ")
-        for m in w.isEmpty ? s.recent(kind: .all, limit: 40) : s.run(w, artifacts: 40).made { print("\(ago(m.ts))\t\(label(m.agent))\t\(m.name)\t\(m.path)") }
+        for m in w.isEmpty ? s.recent(kind: .all, limit: 40) : s.run(w, artifacts: 40).made { print("\(m.whenText)\t\(label(m.agent))\t\(m.name)\t\(m.path)") }
         return 0
     }
     let handoff = a[0] == "--handoff"
@@ -27,7 +27,7 @@ func cli(_ a: [String]) -> Int32 {
     if handoff { guard let t = r.talks.first else { print("Nothing found"); return 1 }; print(s.handoff(t)); return 0 }
     if r.talks.isEmpty && r.made.isEmpty { print("Nothing found"); return 1 }
     if !r.made.isEmpty { print("Artifacts") }
-    for m in r.made { print("  \(m.name)  [\(ago(m.ts)) · \(label(m.agent)) · \(m.talk)]\n    \(m.path)") }
+    for m in r.made { print("  \(m.name)  [\(m.whenText) · \(label(m.agent)) · \(m.talk)]\n    \(m.path)") }
     if !r.talks.isEmpty { print("Conversations") }
     for t in r.talks { print("  \(t.title)  [\(ago(t.updated)) · \(label(t.agent))]\n    \(t.quote)\n    \(resumeCommand(t) ?? "")") }
     return 0

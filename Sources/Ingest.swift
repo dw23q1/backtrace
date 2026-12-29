@@ -1,4 +1,5 @@
 import Foundation
+import CoreServices
 
 /// Reads each agent's history and adds what is new to our own index. Never changes the sources.
 final class Ingest {
@@ -26,9 +27,11 @@ final class Ingest {
 
     func all() {
         added = 0
+        let seen = Ingest.lastOpened()
         // If another process is already updating, use the index as it is
         guard db.begin() else { return }
         claude(); codex(); opencode(); hermes(); desktop(); dropFolder(); roots()
+        for (p, t) in seen where opened(p, t) { added += 1 }
         db.exec("COMMIT")
     }
 
@@ -59,6 +62,34 @@ final class Ingest {
         if name != nil { db.run("UPDATE file SET name=? WHERE path=?", [n, path]) }
         let f = db.one("SELECT id FROM file WHERE path=?", [path])
         db.run("INSERT INTO used VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET ts=max(ts,excluded.ts), made=max(made,excluded.made)", [f, s, ts, made ? 1 : 0])
+    }
+
+    // MARK: Files you opened
+    /// macOS already notes when a document was last opened, in any app. Reads that from Spotlight: paths and times only.
+    static func lastOpened(days: Double = 30) -> [(String, Double)] {
+        guard let q = MDQueryCreate(nil, "kMDItemLastUsedDate >= $time.now(-\(Int(days * 86400)))" as CFString, nil, nil) else { return [] }
+        MDQuerySetSearchScope(q, [Paths.home] as CFArray, 0)
+        guard MDQueryExecute(q, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
+        return (0..<MDQueryGetResultCount(q)).compactMap { i in
+            guard let raw = MDQueryGetResultAtIndex(q, i) else { return nil }
+            let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
+            guard let p = MDItemCopyAttribute(item, kMDItemPath) as? String, let d = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date else { return nil }
+            return (p, d.timeIntervalSince1970)
+        }
+    }
+    /// Returns whether this is news.
+    @discardableResult func opened(_ path: String, _ at: Double) -> Bool {
+        let web = path.hasPrefix("http"), ext = web ? "html" : (path as NSString).pathExtension.lowercased()
+        var name = (path as NSString).lastPathComponent
+        guard Kind.all.exts.contains(ext), !name.hasPrefix("."), !isHousekeeping(path, name) else { return false }
+        if !web {
+            // Hidden folders, app data and packages are not things a person files away
+            let inside = path.replacingOccurrences(of: Paths.home + "/Library/Mobile Documents/", with: "/")
+            if inside.contains("/.") || inside.contains("/node_modules/") || inside.contains("/scratchpad/") || inside.hasPrefix(Paths.home + "/Library/") || inside.contains(".app/") { return false }
+        }
+        db.run("SELECT name FROM file WHERE path=?", [path]) { name = $0.str(0) }
+        // Spotlight can lag behind an open that was recorded here, so never go back in time
+        return db.run("INSERT INTO opened VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET at=excluded.at WHERE excluded.at>at+1", [path, name, ext, at])
     }
 
     // MARK: Finding files in text

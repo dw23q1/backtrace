@@ -14,6 +14,7 @@ The people and files in these screenshots are made up.
 - **Copes with misheard words.** Dictation turns Orats into ORETS. Backtrace matches words that sound or look alike.
 - **Finds files that have moved.** If a file is no longer where the agent saved it, Backtrace asks Spotlight for its name.
 - **Shows what is waiting for you.** With an empty search it lists conversations that stopped on a question to you.
+- **Keeps what you opened at hand.** Documents you opened in the last 30 days, in any app, appear in Recent and Artifacts by the time you opened them, even if no agent made them.
 - **Hands work to another agent.** ⌘C copies a conversation as a short Markdown brief: what you asked for, the latest conclusions, the files, and the command to resume it.
 
 ![The Artifacts view lists every file the agents made, grouped by date](docs/artifacts.png)
@@ -60,7 +61,7 @@ backtrace --waiting                # conversations waiting for you
 
 ## Privacy
 
-Backtrace only reads the agents’ histories and never changes them. Its index is in `~/Library/Application Support/Backtrace/`, readable only by you. Delete that folder and it is rebuilt; you lose only your dismissals and settings.
+Backtrace only reads the agents’ histories and never changes them. For documents you opened, it takes the path and time that macOS already keeps in Spotlight, not the contents. The command line lists those file names too, so an agent that runs it can see them. Its index is in `~/Library/Application Support/Backtrace/`, readable only by you. Delete that folder and it is rebuilt; you lose only your dismissals and settings.
 
 Passwords and API keys in common formats are removed before anything is stored. This works by pattern matching, so it can miss some.
 

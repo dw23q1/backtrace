@@ -9,8 +9,8 @@ nonisolated(unsafe) var launch: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
 
 enum Item: Identifiable {
-    case made(Made), talk(Talk)
-    var id: String { switch self { case .made(let m): return "f" + m.path; case .talk(let t): return "t\(t.id)" } }
+    case made(Made), talk(Talk), opened(Made) // a file can be under Recent and Artifacts at once, so the two need separate ids
+    var id: String { switch self { case .made(let m): return "f" + m.path; case .opened(let m): return "o" + m.path; case .talk(let t): return "t\(t.id)" } }
 }
 
 enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations"; var id: String { rawValue } }
@@ -29,6 +29,8 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
     var hide: () -> Void = {}, settings: () -> Void = {}
     var items: [Item] { groups.flatMap { $0.1 } }
     var current: Item? { items.indices.contains(sel) ? items[sel] : nil }
+
+    var file: Made? { switch current { case .made(let m), .opened(let m): return m; default: return nil } }
 
     var isWaiting: Bool { if text.isEmpty, case .talk(let t) = current { return !t.need.isEmpty }; return false }
     func cycle(_ d: Int) { let a = Scope.allCases; scope = a[(a.firstIndex(of: scope)! + d + a.count) % a.count] }
@@ -67,11 +69,14 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
                     let w = s.waiting(limit: scope == .all ? 4 : 12), n = scope == .all ? 4 : 20
                     if !w.isEmpty { g.append(("Waiting for you", w.map { .talk($0) })) }
                     let r = s.latest(limit: n + w.count).filter { t in !w.contains { $0.id == t.id } }.prefix(n)
-                    if !r.isEmpty { g.append(("Recent", r.map { .talk($0) })) }
+                    var mix = r.map { (Item.talk($0), $0.updated) }
+                    // Files get their own places, so opening many of them never pushes the conversations out
+                    if scope == .all { mix += s.opened(limit: 3).map { (Item.opened($0), $0.opened) }; mix.sort { $0.1 > $1.1 } }
+                    if !mix.isEmpty { g.append(("Recent", mix.map { $0.0 })) }
                     if scope == .all { let f = s.recent(limit: 6); if !f.isEmpty { g.append(("Artifacts", f.map { .made($0) })) } }
                 } else {
                     for m in s.recent(kind: kind, limit: 80) { // group by date
-                        let h = bucket(m.ts)
+                        let h = bucket(m.when)
                         if g.last?.0 == h { g[g.count - 1].1.append(.made(m)) } else { g.append((h, [.made(m)])) }
                     }
                 }
@@ -97,7 +102,7 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
             var l: [Line] = [], o: [String] = []
             switch c {
             case .talk(let t): l = s.around(t); o = s.files(t.id, limit: 4)
-            case .made(let m): if let a = s.ask(m) { l = [a] }
+            case .made(let m), .opened(let m): if let a = s.ask(m) { l = [a] }
             }
             DispatchQueue.main.async { if self.current?.id == id { self.lines = l; self.outputs = o } }
         }
@@ -106,10 +111,15 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
 
     func open() {
         switch current {
-        case .made(let m): launch(m.isWeb ? URL(string: m.path)! : URL(fileURLWithPath: m.path)); hide()
+        case .made(let m), .opened(let m): openFile(m.path)
         case .talk(let t): resume(t)
         case nil: break
         }
+    }
+    func openFile(_ p: String) {
+        launch(p.hasPrefix("http") ? URL(string: p)! : URL(fileURLWithPath: p)); hide()
+        let now = Date().timeIntervalSince1970
+        work { _, i in i.opened(p, now) }
     }
     func resume(_ t: Talk) {
         if t.agent == "claude", t.desktop.range(of: #"^local_[A-Za-z0-9\-]+$"#, options: .regularExpression) != nil, resumeCommand(t) != nil, let u = URL(string: "claude://resume?session=" + t.sid) {
@@ -122,11 +132,11 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
         launch(URL(fileURLWithPath: p)); hide()
     }
     func source() {
-        guard case .made(let m) = current, m.sess != 0 else { return }
+        guard let m = file, m.sess != 0 else { return }
         work { s, _ in if let t = s.talk(m.sess) { DispatchQueue.main.async { self.resume(t) } } }
     }
     func reveal() {
-        if case .made(let m) = current, !m.isWeb { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: m.path)]); hide() }
+        if let m = file, !m.isWeb { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: m.path)]); hide() }
     }
     func copy() {
         guard let c = current else { return }
@@ -134,7 +144,7 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
             var out = "", say = ""
             switch c {
             case .talk(let t): out = s.handoff(t); say = "Handoff copied"
-            case .made(let m): out = m.path; say = m.isWeb ? "Link copied" : "Path copied"
+            case .made(let m), .opened(let m): out = m.path; say = m.isWeb ? "Link copied" : "Path copied"
             }
             DispatchQueue.main.async {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(out, forType: .string)
@@ -262,7 +272,7 @@ struct Root: View {
             case .talk:
                 if m.isWaiting { Key("Dismiss", "⌘⌫", m.dismiss) }
                 Key("Copy Handoff", "⌘C", m.copy); Key("Resume", "↩", m.open)
-            case .made(let f):
+            case .made(let f), .opened(let f):
                 if f.sess != 0 { Key("Source", "⌘↩", m.source) }
                 if !f.isWeb { Key("Show in Finder", "⌘R", m.reveal) }
                 Key(f.isWeb ? "Copy Link" : "Copy Path", "⌘C", m.copy); Key("Open", "↩", m.open)
@@ -308,9 +318,9 @@ struct Row: View {
             icon.frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 2) {
                 switch it {
-                case .made(let m):
+                case .made(let m), .opened(let m):
                     Text(m.name).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    line("\(ago(m.ts)) · \(m.talk.isEmpty ? "Local file" : m.talk)")
+                    line("\(m.whenText) · \(m.talk.isEmpty ? "Local file" : m.talk)")
                 case .talk(let t):
                     HStack(spacing: 6) { Text(t.title).font(.body.weight(.medium)).lineLimit(1); Spacer(minLength: 0); line(ago(t.updated)).layoutPriority(1) }
                     line(t.quote)
@@ -327,7 +337,7 @@ struct Row: View {
     func line(_ s: String) -> some View { Text(s).font(.subheadline).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).lineLimit(1) }
     @ViewBuilder var icon: some View {
         switch it {
-        case .made(let m):
+        case .made(let m), .opened(let m):
             if m.isWeb { Tile(symbol: "globe", color: .blue) } else { Image(nsImage: NSWorkspace.shared.icon(forFile: m.path)).resizable() }
         case .talk(let t): AgentIcon(agent: t.agent)
         }
@@ -387,7 +397,7 @@ struct Preview: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 switch m.current {
-                case .made(let f): file(f)
+                case .made(let f), .opened(let f): file(f)
                 case .talk(let t): talk(t)
                 case nil: EmptyView()
                 }
@@ -434,7 +444,7 @@ struct Preview: View {
                 Text("Artifacts").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(m.outputs, id: \.self) { p in
                     let web = p.hasPrefix("http")
-                    Button { launch(web ? URL(string: p)! : URL(fileURLWithPath: p)); m.hide() } label: {
+                    Button { m.openFile(p) } label: {
                         HStack(spacing: 8) {
                             if web { Image(systemName: "globe").frame(width: 18) } else { Image(nsImage: NSWorkspace.shared.icon(forFile: p)).resizable().frame(width: 18, height: 18) }
                             Text(web ? p : (p as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
@@ -575,6 +585,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     if rest.count > 1, let s = Scope(rawValue: rest[1]) { m.scope = s; rest.remove(at: 1) }
     m.text = rest.dropFirst().joined(separator: " "); m.ask()
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
+    for g in m.groups { print("\(g.0): " + g.1.map { i in switch i { case .talk(let t): t.title; case .made(let f), .opened(let f): f.name + " (\(f.whenText))" } }.joined(separator: " | ")) }
     let r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
     v.cacheDisplay(in: v.bounds, to: r)
     try? r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out))
