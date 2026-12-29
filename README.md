@@ -1,0 +1,104 @@
+# Backtrace
+
+Find anything you made or discussed with an AI agent on your Mac. Press **⌥N**, type the half-sentence you remember, and get the file or the conversation back.
+
+![Searching for “that Kyoto web page from last week” finds the file, a preview of it, and the conversation it came from](docs/search.png)
+
+Backtrace searches the local history of four agents at once: **Claude Code, Codex, OpenCode and Hermes**. It runs entirely on your Mac. It makes no network requests and calls no AI model.
+
+The people and files in these screenshots are made up.
+
+## What it does
+
+- **Searches the way you remember.** “That Kyoto web page from last week” works: filler words are dropped, and dates and file types become filters. English and Chinese both work.
+- **Copes with misheard words.** Dictation turns Orats into ORETS. Backtrace matches words that sound or look alike.
+- **Finds files that have moved.** If a file is no longer where the agent saved it, Backtrace asks Spotlight for its name.
+- **Shows what is waiting for you.** With an empty search it lists conversations that stopped on a question to you.
+- **Hands work to another agent.** ⌘C copies a conversation as a short Markdown brief: what you asked for, the latest conclusions, the files, and the command to resume it.
+
+![The Artifacts view lists every file the agents made, grouped by date](docs/artifacts.png)
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png"><img src="docs/home.png" alt="The first view: conversations waiting for a reply, then recent artifacts"></picture>
+
+## Install
+
+You need macOS 14 or later and Apple’s command line tools (`xcode-select --install`). Xcode is not required.
+
+```bash
+git clone https://github.com/dw23q1/backtrace.git
+cd backtrace
+./build.sh
+open ~/Applications/Backtrace.app
+```
+
+The first launch reads your existing history. After that it updates in the background. macOS may ask for access to Documents and Downloads, which Backtrace needs to check that files still exist and to show previews.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| ⌥N | Show or hide. You can change it in the menu bar icon |
+| Tab, or ⌘1 ⌘2 ⌘3 | Switch between All, Artifacts and Conversations |
+| ↩ | Open the file or resume the conversation |
+| ⌘↩ | Go to the conversation a file came from |
+| ⌘C | Copy the file path, or the handoff brief |
+| ⌘R | Show in Finder |
+| ⌘⌫ | Dismiss a conversation that is waiting |
+
+## Command line
+
+Agents can use the same index, so they can look for earlier work before redoing it.
+
+```bash
+alias backtrace=~/Applications/Backtrace.app/Contents/MacOS/backtrace
+backtrace "kyoto web page last week"
+backtrace --artifacts "rental"     # files only; leave out the words to list recent ones
+backtrace --handoff "kyoto"        # brief for the top match
+backtrace --waiting                # conversations waiting for you
+```
+
+## Privacy
+
+Backtrace only reads the agents’ histories and never changes them. Its index is in `~/Library/Application Support/Backtrace/`, readable only by you. Delete that folder and it is rebuilt; you lose only your dismissals and settings.
+
+Passwords and API keys in common formats are removed before anything is stored. This works by pattern matching, so it can miss some.
+
+## Settings (optional)
+
+Create `config.json` in the folder above. Every key is optional.
+
+```json
+{
+  "deliveryFolder": "~/Downloads/Finished",
+  "movedFolders": { "/Users/oldname/": "~/" },
+  "ignoreFoldersContaining": ["-evals-"],
+  "backgroundFolders": ["~/agents/nightly"]
+}
+```
+
+- `deliveryFolder`: files here always count as artifacts.
+- `movedFolders`: where old paths live now, for example after changing computers.
+- `ignoreFoldersContaining`: skip conversations started in matching folders.
+- `backgroundFolders`: rank automated conversations lower and keep them out of the first view. OpenCode only.
+
+## Limits
+
+- It does not cover ChatGPT or Claude on the web, and it does not search inside files.
+- It reads the agents’ own storage formats, which are undocumented. An update to one of them can break its reader.
+
+## Development
+
+```bash
+python3 -B -m unittest discover -s tests   # fake home folder; never touches your data
+python3 scripts/demo.py                    # rebuild the screenshots from made-up data
+```
+
+The window test needs an unlocked screen and takes keyboard focus for a few seconds.
+
+| File | Job |
+|---|---|
+| `Lex.swift` | Tokens, sound-alikes, redaction |
+| `Ingest.swift` | Reads each agent’s history |
+| `Search.swift` | Ranking and handoff briefs |
+| `Store.swift` | SQLite index and settings |
+| `App.swift` | Interface |
