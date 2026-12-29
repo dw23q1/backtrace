@@ -30,9 +30,64 @@ final class Ingest {
         let seen = Ingest.lastOpened()
         // If another process is already updating, use the index as it is
         guard db.begin() else { return }
+        reclean()
         claude(); codex(); opencode(); hermes(); desktop(); dropFolder(); roots()
+        let gone = Config.keepDeleted ? 0 : forget()
         for (p, t) in seen where opened(p, t) { added += 1 }
         db.exec("COMMIT")
+        // Deleted words would otherwise linger in the search index and the write-ahead log
+        if gone > 0 { db.exec("INSERT INTO fts(fts) VALUES('optimize'); PRAGMA wal_checkpoint(TRUNCATE);") }
+    }
+
+    // MARK: Forgetting
+    /// Session ids each agent still has. An agent is missing here when its history could not be read, so nothing is dropped by mistake.
+    private var alive: [String: Set<String>] = [:]
+    private func forget() -> Int {
+        var gone: [Int] = []
+        // Claude Code clears out old conversations by itself. Those were not deleted by the user, and finding old things is the point, so they stay.
+        let set = (try? Data(contentsOf: URL(fileURLWithPath: Paths.home + "/.claude/settings.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let kept = Date().timeIntervalSince1970 - ((set?["cleanupPeriodDays"] as? Double ?? 30) - 1) * 86400
+        db.run("SELECT id,agent,sid,updated FROM sess") { r in
+            if let a = self.alive[r.str(1)], !a.contains(r.str(2)), r.str(1) != "claude" || r.dbl(3) > kept { gone.append(r.int(0)) }
+        }
+        for s in gone {
+            var docs: [Int] = []
+            db.run("SELECT id FROM doc WHERE sess=?", [s]) { docs.append($0.int(0)) }
+            docs.forEach(drop)
+            // The files it made are the user's own and may still be there; only the link to the conversation goes
+            db.run("INSERT OR IGNORE INTO used SELECT file,0,ts,made FROM used WHERE sess=? AND made=1", [s])
+            db.run("DELETE FROM used WHERE sess=?", [s])
+            db.run("DELETE FROM dismissed WHERE root=(SELECT root FROM sess WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM sess o WHERE o.root=dismissed.root AND o.id<>?1)", [s])
+            db.run("DELETE FROM mark WHERE instr(src,(SELECT sid FROM sess WHERE id=?))>0", [s])
+            db.run("DELETE FROM sess WHERE id=?", [s])
+        }
+        if !gone.isEmpty { db.run("DELETE FROM file WHERE NOT EXISTS(SELECT 1 FROM used WHERE file=file.id)"); added += 1 }
+        return gone.count
+    }
+    private func drop(_ doc: Int) {
+        var text = ""
+        db.run("SELECT text FROM doc WHERE id=?", [doc]) { text = $0.str(0) }
+        let k = Lex.tokenize(text) // the search index keeps no copy of the text, so removal needs exactly what went in
+        db.run("INSERT INTO fts(fts,rowid,t,p) VALUES('delete',?,?,?)", [doc, (k.words + k.grams).joined(separator: " "), k.pys.joined(separator: " ")])
+        db.run("DELETE FROM doc WHERE id=?", [doc])
+    }
+    /// Applies the current cleaning rules to messages stored under older ones.
+    private func reclean() {
+        guard db.one("PRAGMA user_version") < 2 else { return }
+        var bad: [Int] = [], changed: [(Int, String)] = [], touched = Set<Int>()
+        db.run("SELECT id,sess,text FROM doc") { r in
+            let c = Lex.clean(r.str(2))
+            if c == nil { bad.append(r.int(0)); touched.insert(r.int(1)) } else if c != r.str(2) { changed.append((r.int(0), c!)) }
+        }
+        bad.forEach(drop)
+        for (id, t) in changed {
+            var row: (Int, String, Double, String) = (0, "", 0, "")
+            db.run("SELECT sess,role,ts,uid FROM doc WHERE id=?", [id]) { row = ($0.int(0), $0.str(1), $0.dbl(2), $0.str(3)) }
+            drop(id); add(row.0, row.1, row.2, t, uid: row.3); touched.insert(row.0)
+        }
+        for s in touched { db.run("UPDATE sess SET updated=coalesce((SELECT max(ts) FROM doc WHERE sess=sess.id),0), root='' WHERE id=?", [s]) }
+        db.exec("PRAGMA user_version=2")
+        added += bad.count
     }
 
     // MARK: Writing
@@ -156,10 +211,16 @@ final class Ingest {
 
     func claude() {
         let root = Paths.home + "/.claude/projects"
-        for dir in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
+        guard let dirs = try? fm.contentsOfDirectory(atPath: root) else { return }
+        var ids = Set<String>(), whole = true
+        defer { if whole { alive["claude"] = ids } }
+        for dir in dirs {
             if dir.contains("-var-folders-") || Config.ignored(dir) { continue }
-            for f in (try? fm.contentsOfDirectory(atPath: root + "/" + dir)) ?? [] where f.hasSuffix(".jsonl") {
-                let sid = String(f.dropLast(6))
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: root + "/" + dir, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard let names = try? fm.contentsOfDirectory(atPath: root + "/" + dir) else { whole = false; continue }
+            for f in names where f.hasSuffix(".jsonl") {
+                let sid = String(f.dropLast(6)); ids.insert(sid)
                 var s = 0, cwd = "", placed = false, pub: [String: String] = [:]
                 lines(root + "/" + dir + "/" + f) { o, _ in
                     let type = o["type"] as? String ?? ""
@@ -205,16 +266,19 @@ final class Ingest {
 
     // MARK: Codex
     func codex() {
-        let root = Paths.home + "/.codex/sessions"
-        guard let e = fm.enumerator(atPath: root) else { return }
+        // Archiving a conversation moves its file, which is not the same as deleting it
+        let base = Paths.home + "/.codex", roots = ["sessions", "archived_sessions"].filter { fm.fileExists(atPath: base + "/" + $0) }
+        guard roots.contains("sessions"), roots.allSatisfy({ (try? fm.contentsOfDirectory(atPath: base + "/" + $0)) != nil }) else { return }
+        var ids = Set<String>()
+        defer { alive["codex"] = ids }
         var titles: [String: String] = [:]
         if let t = try? String(contentsOfFile: Paths.home + "/.codex/session_index.jsonl", encoding: .utf8) {
             for l in t.split(separator: "\n") { if let o = json(String(l)), let i = o["id"] as? String { titles[i] = o["thread_name"] as? String } }
         }
-        for case let f as String in e where f.hasSuffix(".jsonl") {
-            let sid = String((f as NSString).lastPathComponent.dropLast(6).suffix(36))
+        for r in roots { for case let f as String in fm.enumerator(atPath: base + "/" + r) ?? .init() where f.hasSuffix(".jsonl") {
+            let sid = String((f as NSString).lastPathComponent.dropLast(6).suffix(36)); ids.insert(sid)
             var s = 0, cwd = ""
-            lines(root + "/" + f) { o, off in
+            lines(base + "/" + r + "/" + f) { o, off in
                 let p = o["payload"] as? [String: Any] ?? [:], ts = Ingest.time(o["timestamp"])
                 if o["type"] as? String == "session_meta" {
                     cwd = p["cwd"] as? String ?? ""
@@ -235,7 +299,7 @@ final class Ingest {
                 default: break
                 }
             }
-        }
+        } }
     }
 
     // MARK: OpenCode
@@ -253,6 +317,7 @@ final class Ingest {
             let s = self.session("opencode", r.str(0), cwd: dir, title: r.str(1), auto: auto)
             ids[r.str(0)] = (s, dir)
         }
+        if !ids.isEmpty { alive["opencode"] = Set(ids.keys) } // an empty table more likely means a new database layout than a clean sweep
         // Look back ten minutes for messages that were half written; uid removes duplicates
         let from = since - 600_000
         o.run("SELECT id,session_id,time_created,data FROM session_message WHERE type='user' AND time_updated>?", [from]) { r in
@@ -293,6 +358,7 @@ final class Ingest {
             let auto = !["cli", "tui", "gui", "local", "telegram", "weixin", "discord"].contains(r.str(2))
             ids[r.str(0)] = (self.session("hermes", r.str(0), cwd: r.str(3), title: r.str(1), auto: auto), r.str(3))
         }
+        if !ids.isEmpty { alive["hermes"] = Set(ids.keys) }
         o.run("SELECT id,session_id,role,coalesce(content,''),coalesce(tool_calls,''),timestamp FROM messages WHERE id>? AND role IN('user','assistant') ORDER BY id", [Int(last)]) { r in
             last = max(last, r.dbl(0))
             guard let (s, cwd) = ids[r.str(1)] else { return }

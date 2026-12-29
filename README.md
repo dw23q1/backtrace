@@ -58,7 +58,8 @@ The first launch reads your existing history. After that it updates in the backg
 | ⌘↩ | Go to the conversation a file came from |
 | ⌘C | Copy the file path, or the handoff brief |
 | ⌘R | Show in Finder |
-| ⌘⌫ | Dismiss a conversation that is waiting |
+| ⌘D | Dismiss a conversation that is waiting, or restore a dismissed one (listed under Conversations) |
+| ⌘Z | Undo a dismissal, while the search field is empty |
 | ⌘, | Settings: shortcut, open at login, quit |
 
 ## Command line
@@ -78,6 +79,8 @@ Backtrace only reads the agents’ histories and never changes them. For documen
 
 Passwords and API keys in common formats are removed before anything is stored. This works by pattern matching, so it can miss some.
 
+If you delete a conversation in its own app, Backtrace forgets it the next time it updates. The files it made stay listed. Claude Code also clears old conversations by itself (after 30 days, unless you changed `cleanupPeriodDays`); a Claude conversation older than that limit is kept even if you deleted it yourself.
+
 ## Settings (optional)
 
 Create `config.json` in the folder above. Every key is optional.
@@ -87,7 +90,8 @@ Create `config.json` in the folder above. Every key is optional.
   "deliveryFolder": "~/Downloads/Finished",
   "movedFolders": { "/Users/oldname/": "~/" },
   "ignoreFoldersContaining": ["-evals-"],
-  "backgroundFolders": ["~/agents/nightly"]
+  "backgroundFolders": ["~/agents/nightly"],
+  "keepDeleted": false
 }
 ```
 
@@ -95,6 +99,7 @@ Create `config.json` in the folder above. Every key is optional.
 - `movedFolders`: where old paths live now, for example after changing computers.
 - `ignoreFoldersContaining`: skip conversations started in matching folders.
 - `backgroundFolders`: rank automated conversations lower and keep them out of the first view. OpenCode only.
+- `keepDeleted`: set to `true` to keep finding conversations you deleted in their own app.
 
 ## Limits
 
@@ -113,6 +118,7 @@ The window test is skipped by default, because it opens and closes the real wind
 | File | Job |
 |---|---|
 | `Lex.swift` | Tokens, sound-alikes, redaction |
+| `Words.swift` | Matches Chinese and English words for the same thing |
 | `Ingest.swift` | Reads each agent’s history |
 | `Search.swift` | Ranking and handoff briefs |
 | `Store.swift` | SQLite index and settings |

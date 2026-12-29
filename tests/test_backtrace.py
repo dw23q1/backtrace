@@ -119,7 +119,7 @@ class Backtrace(unittest.TestCase):
         for _ in range(3):  # someone using the Mac can take the keyboard away; only then is another try fair
             shutil.rmtree(self.home / "Library", ignore_errors=True); self.run_("--index"); out = self.run_("--selftest")
             if "focus-lost" not in out: break
-        self.assertEqual((out.count("ok "), out.count("FAIL")), (17, 0), out)
+        self.assertEqual((out.count("ok "), out.count("FAIL")), (19, 0), out)
     def test_shell_quoting(self): self.assertIn("cd '/tmp/a'\\''b; rm -rf x' && codex resume", self.run_("阿尔帕卡接口"))
     def test_same_line_logged_twice(self):
         (self.proj.parent / "-q").mkdir(exist_ok=True)
@@ -147,6 +147,47 @@ class Backtrace(unittest.TestCase):
             self.assertGreaterEqual(shown["Recent"].count(" | "), 4, shown)  # conversations keep their places
             self.assertTrue(shown["Artifacts"].startswith("租约扫描.pdf"), shown)
         finally: d.execute("DELETE FROM opened"); d.commit(); d.close(); mine.unlink(); old.unlink()
+    def fresh(self):
+        """A separate fake home, for tests that change or delete histories."""
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); h = pathlib.Path(t.name); (h / ".claude/projects/-p").mkdir(parents=True)
+        run = lambda *a: subprocess.run([BIN, *a], env={**os.environ, "BACKTRACE_HOME": t.name}, capture_output=True, text=True, timeout=60).stdout
+        put = lambda sid, *rows: (h / ".claude/projects/-p" / f"{sid}.jsonl").write_text("\n".join(self.msg(sid, str(i), r, NOW - age * 86400 + i, x) for i, (r, x, age) in enumerate(rows)) + "\n")
+        return h, run, put
+    def test_deleted_conversation_is_forgotten(self):
+        h, run, put = self.fresh(); d = h / ".claude/projects/-p"; made = h / "wombat.pdf"; made.write_text("x")
+        put(A, ("user", "quokkaplan for the island", 2), ("assistant", [{"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": str(made), "content": "x"}}], 2))
+        put(B, ("user", "numbatplan stays", 2)); put(F, ("user", "echidnaplan is old", 45))
+        c = h / ".codex/sessions/2026"; c.mkdir(parents=True); (h / ".codex/archived_sessions").mkdir()
+        (c / f"rollout-{X}.jsonl").write_text("\n".join(json.dumps(r) for r in [{"type": "session_meta", "timestamp": iso(NOW), "payload": {"id": X, "cwd": "/tmp"}},
+            {"type": "response_item", "timestamp": iso(NOW), "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "bilbyplan"}]}}]) + "\n")
+        self.assertIn(A, run("quokkaplan")); self.assertIn(X, run("bilbyplan"))
+        (d / f"{A}.jsonl").unlink(); (d / f"{F}.jsonl").unlink(); (c / f"rollout-{X}.jsonl").rename(h / ".codex/archived_sessions" / f"rollout-{X}.jsonl")
+        self.assertIn("Nothing found", run("quokkaplan")); self.assertIn(B, run("numbatplan"))
+        self.assertIn(F, run("echidnaplan"), "Claude Code clears old conversations by itself; those are kept")
+        self.assertIn(X, run("bilbyplan"), "archived is not deleted")
+        self.assertIn(str(made), run("--artifacts"), "the file is still the user's")
+        raw = b"".join(p.read_bytes() for p in (h / "Library/Application Support/Backtrace").iterdir()); self.assertNotIn(b"quokkaplan", raw)
+        # A history that cannot be found at all is not a deletion
+        (h / ".claude").rename(h / ".claude-away"); self.assertIn(B, run("numbatplan"))
+    def test_keep_deleted_setting(self):
+        h, run, put = self.fresh(); s = h / "Library/Application Support/Backtrace"; s.mkdir(parents=True); (s / "config.json").write_text('{"keepDeleted": true}')
+        put(A, ("user", "quokkaplan", 2)); run("--index"); (h / ".claude/projects/-p" / f"{A}.jsonl").unlink(); self.assertIn(A, run("quokkaplan"))
+    def test_only_real_questions_wait(self):
+        h, run, put = self.fresh()
+        real = ["Should I push it to GitHub?", "要我现在去核对吗？", "Do you want the PDF or the Word file?", "你想用哪个配色？"]
+        polite = ["Done. Anything else?", "All set. Does that help?", "做完了。还有什么需要我帮忙的吗？", "改好了。这样可以吗？"]
+        for i, q in enumerate(real + polite): put("%08d-0000-4000-8000-00000000000a" % i, ("user", f"task {i}", 1), ("assistant", [{"type": "text", "text": q}], 1))
+        out = run("--waiting")
+        for q in real: self.assertIn(q, out)
+        for i in range(len(real), len(real + polite)): self.assertNotIn("%08d-0000-4000-8000-00000000000a" % i, out)
+    def test_machine_text_is_not_the_user(self):
+        h, run, put = self.fresh()
+        put(A, ("user", "<bash-input>zorilla --run</bash-input>", 1), ("user", "[System: zorilla restarted]", 1), ("user", "my real words about zorilla", 1),
+            ("assistant", [{"type": "text", "text": "<heartbeat><decision>NOTIFY</decision><message>zorilla price moved</message></heartbeat>"}], 1),
+            ("assistant", [{"type": "text", "text": "<heartbeat><decision>DONT_NOTIFY</decision><message>zorilla quiet</message></heartbeat>"}], 1))
+        out = run("--handoff", "zorilla")
+        self.assertIn("my real words", out)
+        for x in ("--run", "restarted", "heartbeat", "quiet"): self.assertNotIn(x, out)
     def test_nothing_found(self): self.assertIn("Nothing found", self.run_("qzxwvk"))
     def test_z_incremental_and_readonly(self):
         self.assertIn("Added 0 messages", self.run_("--index")); now = self.digest(); self.assertEqual(self.before, {k: now[k] for k in self.before})

@@ -17,7 +17,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>backtrace</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.1</string>
+<key>CFBundleShortVersionString</key><string>2.2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

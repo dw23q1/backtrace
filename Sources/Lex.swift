@@ -120,15 +120,35 @@ enum Lex {
         pattern: #"<(system-reminder|command-message|command-args|local-command-stdout|local-command-caveat|task-notification|recommended_plugins|environment_context|user_instructions)[^>]*>[\s\S]*?</\1>"#)
     private static let looseTags = try! NSRegularExpression(pattern: #"</?(pasted_content|hc|command-name)[^>]*>"#)
     private static let junkPrefixes = ["# AGENTS.md instructions", "<skill>", "Base directory for this skill", "You are a subagent",
-        "[Request interrupted", "Tool loaded.", "This session is being continued", "Caveat:", "<environment_context", "<turn_aborted", "<ci-monitor-event", "<side-sessions-event"]
+        "[Request interrupted", "Tool loaded.", "This session is being continued", "Caveat:", "<environment_context", "<turn_aborted", "<ci-monitor-event", "<side-sessions-event",
+        "<bash-input>", "<bash-stdout>", "<artifact-view-context", "[IMPORTANT: ", "[ASYNC DELEGATION", "[Background process", "[INTERNAL NOTIFICATION", "[System: ", "[System note", "[CONTEXT COMPACTION", "[SILENT"]
+    private static let comments = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#)
+    private static let skillAsk = "The user has provided the following instruction alongside the skill invocation:"
+    /// Codex automations report inside a <heartbeat> block. Only the message is worth keeping, and only if it was meant to be seen.
+    private static func heartbeat(_ s: String) -> String {
+        func part(_ t: String) -> String { s.range(of: "<\(t)>").flatMap { a in s.range(of: "</\(t)>", range: a.upperBound..<s.endIndex).map { String(s[a.upperBound..<$0.lowerBound]) } } ?? "" }
+        return part("decision") == "NOTIFY" ? part("message") : ""
+    }
 
     static func clean(_ s: String) -> String? {
         var r = tagBlocks.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         r = looseTags.stringByReplacingMatches(in: r, range: NSRange(r.startIndex..., in: r), withTemplate: "")
+        r = comments.stringByReplacingMatches(in: r, range: NSRange(r.startIndex..., in: r), withTemplate: "")
         r = r.trimmingCharacters(in: .whitespacesAndNewlines)
+        if r.hasPrefix("<heartbeat>") { r = heartbeat(r).trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Hermes puts a whole skill in front of what the user typed
+        if r.hasPrefix("[IMPORTANT: The user has invoked"), let a = r.range(of: skillAsk) { r = r[a.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines) }
         if r.isEmpty || junkPrefixes.contains(where: { r.hasPrefix($0) }) { return nil }
         if r.count > 8000 { r = String(r.prefix(8000)) + "…" }
         return redact(r)
+    }
+
+    /// "Anything else?" is politeness, not a question that blocks the work.
+    private static let polite = try! NSRegularExpression(pattern: #"(?i)(anything else|something else|any (other |more )?questions|does (that|this) (help|make sense|work for you|look (good|right|ok))|how does (that|this) (look|sound)|(what else|how else) can i|sound good|还有(什么|其他|别的)[^。？?]{0,12}[？?]$|(有|需要)(其他|别的)[^。？?]{0,10}[？?]$|(这样|你觉得)(可以|行|如何|怎么样|好)[^。？?]{0,3}[？?]$)"#)
+    static func isPolite(_ question: String) -> Bool {
+        // Judge the last sentence only: a real question may come just before a polite one, but then the polite one is what was left open
+        let q = question.split(whereSeparator: { "。！!.\n".contains($0) }).last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? question
+        return q.count < 60 && polite.firstMatch(in: q, range: NSRange(q.startIndex..., in: q)) != nil
     }
 
     static func oneLine(_ s: String, _ n: Int) -> String {

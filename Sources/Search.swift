@@ -2,7 +2,7 @@ import Foundation
 
 struct Talk { // one conversation
     var id = 0, agent = "", sid = "", title = "", cwd = "", updated = 0.0, auto = false, desktop = ""
-    var need = "", docID = 0, quote = "", role = "", score = 0.0
+    var need = "", dismissed = false, docID = 0, quote = "", role = "", score = 0.0
 }
 struct Made { // one artifact
     var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false, opened = 0.0
@@ -38,7 +38,7 @@ func isHousekeeping(_ path: String, _ name: String) -> Bool {
 struct Line { var role: String, text: String, ts: Double, hit: Bool }
 
 struct Query {
-    var words: [String] = [], grams: [String] = [], from = 0.0, to = Double.infinity, exts: Set<String> = [], timeLabel = "", typeLabel = ""
+    var words: [String] = [], grams: [String] = [], solid = Set<String>(), from = 0.0, to = Double.infinity, exts: Set<String> = [], timeLabel = "", typeLabel = ""
     var isEmpty: Bool { words.isEmpty && grams.isEmpty && timeLabel.isEmpty && exts.isEmpty }
 
     /// Words that carry no meaning in a search. Chinese has no spaces, so these are cut from the text; English ones are matched as whole words.
@@ -99,6 +99,7 @@ struct Query {
         t.words.removeAll { Query.stop.contains($0) }
         // If only filler is left, search the original words rather than nothing
         if t.words.isEmpty && t.grams.isEmpty && exts.isEmpty && timeLabel.isEmpty { t = Lex.tokenize(kept) }
+        solid = Words.solid(s)
         // A single character says too little; drop it when there is anything else
         let strong = t.grams.filter { $0.count > 1 }
         words = Array(NSOrderedSet(array: t.words)) as! [String]
@@ -140,6 +141,13 @@ final class Search {
         return c.sorted { ($0.1, -$0.2) < ($1.1, -$1.2) }.prefix(4).map { $0.0 }
     }
 
+    private var tokenCache: [String: Set<String>] = [:]
+    private func tokens(_ s: String) -> Set<String> {
+        if let c = tokenCache[s] { return c }
+        let k = Lex.tokenize(s), r = Set(k.words + k.grams)
+        tokenCache[s] = r
+        return r
+    }
     private struct Hit { var sess: Int; var ts: Double; var role: String; var len: Int; var w: [Double] }
 
     func run(_ raw: String, limit: Int = 8, artifacts: Int = 6, kind: Kind = .all, now: Date = Date()) -> (q: Query, talks: [Talk], made: [Made]) {
@@ -147,13 +155,19 @@ final class Search {
         if q.isEmpty { return (q, [], []) }
         let total = Double(max(1, db.one("SELECT count(*) FROM doc")))
         // For each query term: [(match expression, weight)]
+        // The same alternatives, as plain words, are what file names are compared with
+        var names: [[String: Double]] = []
         var terms: [[(String, Double)]] = q.words.map { w in
             let n = db.one("SELECT count(*) FROM fts WHERE fts MATCH ?", ["t:\"\(w)\""])
-            return [("t:\"\(w)\"", 1.0)] + alike(w).map { ("t:\"\($0)\"", n < 5 ? 0.85 : 0.35) }
+            let near = alike(w).map { ($0, n < 5 ? 0.85 : 0.35) }, same = Words.same(w).map { ($0, 0.7) }
+            names.append(Dictionary((near + same + [(w, 1)]).map { ($0.0, $0.1) }, uniquingKeysWith: max))
+            return [("t:\"\(w)\"", 1.0)] + (near + same).map { ("t:\"\($0.0)\"", $0.1) }
         }
         terms += q.grams.map { g in
             let c = Array(g)
-            return [("t:\"\(g)\"", 1.0)] + (c.count == 2 ? [("p:\"py\(Lex.pinyin(c[0]))\(Lex.pinyin(c[1]))\"", 0.4)] : [])
+            let same = Words.same(g).map { ($0, 0.7) }
+            names.append(Dictionary((same + [(g, 1)]).map { ($0.0, $0.1) }, uniquingKeysWith: max))
+            return [("t:\"\(g)\"", 1.0)] + same.map { ("t:\"\($0.0)\"", $0.1) } + (c.count == 2 ? [("p:\"py\(Lex.pinyin(c[0]))\(Lex.pinyin(c[1]))\"", 0.4)] : [])
         }
         var hits: [Int: Hit] = [:], idf: [Double] = []
         for (i, alts) in terms.enumerated() {
@@ -165,7 +179,9 @@ final class Search {
                     if w > hits[id]!.w[i] { if hits[id]!.w[i] == 0 { df += 1 }; hits[id]!.w[i] = w }
                 }
             }
-            idf.append(log(1 + total / Double(df + 1)))
+            // A pair that was never said, or that only exists because two words met, must not count as the rarest clue
+            let g = i - q.words.count
+            idf.append(log(1 + total / Double(df + 1)) * (df == 0 ? 0.3 : 1) * (g >= 0 && !q.solid.contains(q.grams[g]) ? 0.35 : 1))
         }
         let sum = max(0.001, idf.reduce(0, +))
         struct Agg { var cover: [Double]; var n: [Double]; var best = 0.0; var doc = 0; var ts = 0.0 }
@@ -211,26 +227,30 @@ final class Search {
             let path = r.str(0), name = r.str(1), ext = r.str(2), s = r.int(3), ts = r.dbl(4)
             if !q.exts.isEmpty && !q.exts.contains(ext) { return }
             if kind != .all && !kind.exts.contains(ext) { return }
-            let k = Lex.tokenize(name), set = Set(k.words + k.grams)
+            let set = self.tokens(name), dir = path.hasPrefix("http") ? [] : self.tokens(((path as NSString).deletingLastPathComponent as NSString).lastPathComponent)
             var inName = 0.0
-            for (i, w) in (q.words + q.grams).enumerated() where set.contains(w) { inName += idf[i] }
+            for (i, alts) in names.enumerated() {
+                var b = 0.0
+                for (w, v) in alts { if set.contains(w) { b = max(b, v) } else if dir.contains(w) { b = max(b, v * 0.4) } }
+                inName += b * idf[i]
+            }
             inName /= sum
             let ctx = near[s]?.reduce(0.0) { m, d in abs(d.0 - ts) < 1500 ? max(m, d.1) : m } ?? 0
             let whole = near[s] != nil ? sessScore[s]!.score : 0
-            var sc = 0.75 * inName + 0.45 * ctx + 0.2 * whole
+            var sc = inName + 0.4 * ctx + 0.15 * whole // what a file is called says more than what was said near it
             if terms.isEmpty { sc = 0.5 + 0.3 * exp(-max(0, nowT - ts) / 1.8e6) }
             if ts < q.from || ts >= q.to { sc *= 0.2 }
             if r.int(5) == 1 { sc *= 1.15 }
-            if !Paths.drop.isEmpty && path.hasPrefix(Paths.drop) { sc *= 1.25 }
+            if !Paths.drop.isEmpty && path.hasPrefix(Paths.drop) { sc *= 1.1 }
             if path.hasPrefix("http") { sc *= 1.1 }
             if Ingest.code.contains(ext) { sc *= 0.35 }
-            if ext == "md" || ext == "txt" { sc *= 0.75 }
-            if isHousekeeping(path, name) { sc *= 0.3 }
-            if sc < 0.18 { return }
+            if (ext == "md" || ext == "txt") && inName < 0.35 { sc *= 0.75 }
+            if isHousekeeping(path, name) { sc *= inName < 0.35 ? 0.3 : 0.7 }
+            if sc < (q.exts.isEmpty ? 0.18 : 0.1) { return } // naming a file type already narrows things down
             let shown = Search.shown(path, name)
             let key = shown.lowercased()
             if let b = best[key], b.score >= sc { return }
-            best[key] = Made(path: path, name: shown, ext: ext, ts: ts, sess: s, talk: sessScore[s]?.title ?? "", agent: sessScore[s]?.agent ?? "", score: sc, named: inName > 0)
+            best[key] = Made(path: path, name: shown, ext: ext, ts: ts, sess: s, talk: sessScore[s]?.title ?? "", agent: sessScore[s]?.agent ?? "", score: sc, named: inName > 0.05)
         }
         var made: [Made] = []
         var hunts = 0, loose = 0, perTalk: [Int: Int] = [:]
@@ -248,7 +268,7 @@ final class Search {
             db.run("SELECT at FROM opened WHERE path=?", [p]) { m.opened = $0.dbl(0) }
             m.path = p; made.append(m); if !m.named { loose += 1; perTalk[from, default: 0] += 1 }
         }
-        if let top = made.first?.score { made = made.filter { $0.score > top * 0.6 } }
+        if let top = made.first?.score { made = made.filter { $0.score > top * 0.5 } }
         var seen = Set<String>(), out: [Talk] = []
         for var t in talks where out.count < limit {
             let r = roots[t.id] ?? ""
@@ -289,25 +309,26 @@ final class Search {
     }
 
     // MARK: Empty query
-    func waiting(days: Double = 30, limit: Int = 12) -> [Talk] {
+    /// Conversations that stopped on a question; with dismissed: true, the ones the user put aside.
+    func waiting(days: Double = 30, limit: Int = 12, dismissed: Bool = false) -> [Talk] {
         let since = Date().timeIntervalSince1970 - days * 86400
         var out: [Talk] = [], seen = Set<String>()
         db.run("""
         SELECT s.id,s.agent,s.sid,s.title,s.cwd,s.updated,s.need,s.desktop,s.root,d.role,d.text,d.id FROM sess s
         JOIN doc d ON d.id=(SELECT id FROM doc WHERE sess=s.id ORDER BY ts DESC,id DESC LIMIT 1)
         LEFT JOIN dismissed x ON x.root=s.root
-        WHERE s.auto=0 AND s.updated>? AND s.need<>'-' AND (x.at IS NULL OR x.at<s.updated) ORDER BY s.updated DESC
-        """, [since]) { r in
+        WHERE s.auto=0 AND s.updated>? AND s.need<>'-' AND (x.at IS NOT NULL AND x.at>=s.updated)=? ORDER BY s.updated DESC
+        """, [since, dismissed ? 1 : 0]) { r in
             guard r.str(9) == "assistant", !seen.contains(r.str(8)) else { return }
             var need = r.str(6)
             if need.isEmpty {
                 let last = r.str(10).split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: " *_`>#")) ?? ""
-                guard last.hasSuffix("？") || last.hasSuffix("?") else { return }
+                guard last.hasSuffix("？") || last.hasSuffix("?"), !Lex.isPolite(last) else { return }
                 need = last
             }
             seen.insert(r.str(8))
             var t = Talk(id: r.int(0), agent: r.str(1), sid: r.str(2), title: r.str(3), cwd: r.str(4), updated: r.dbl(5), desktop: r.str(7))
-            t.need = need; t.quote = need; t.docID = r.int(11); t.role = "assistant"
+            t.need = need; t.dismissed = dismissed; t.quote = need; t.docID = r.int(11); t.role = "assistant"
             out.append(t)
         }
         out = Array(out.prefix(limit))
@@ -371,6 +392,8 @@ final class Search {
         return out
     }
     func dismiss(_ t: Talk) { db.run("INSERT OR REPLACE INTO dismissed SELECT root,? FROM sess WHERE id=?", [Date().timeIntervalSince1970, t.id]) }
+
+    func restore(_ t: Talk) { db.run("DELETE FROM dismissed WHERE root=(SELECT root FROM sess WHERE id=?)", [t.id]) }
 
     // MARK: Preview and handoff
     func around(_ t: Talk) -> [Line] {

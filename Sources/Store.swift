@@ -85,6 +85,8 @@ enum Config {
     private static func full(_ p: String) -> String { p.hasPrefix("~/") ? Paths.home + p.dropFirst(1) : p }
     static func path(_ k: String) -> String { full(raw[k] as? String ?? "") }
     static let moved = (raw["movedFolders"] as? [String: String] ?? [:]).map { (full($0.key), full($0.value)) }
+    /// Conversations deleted in their own app are forgotten here too, unless this is set.
+    static let keepDeleted = raw["keepDeleted"] as? Bool ?? false
     static let background = (raw["backgroundFolders"] as? [String] ?? []).map(full)
     private static let ignore = (raw["ignoreFoldersContaining"] as? [String] ?? []).filter { !$0.isEmpty }
     static func ignored(_ dir: String) -> Bool { ignore.contains { dir.contains($0) } }
@@ -97,7 +99,7 @@ func openStore() -> DB {
     guard let db = DB(p) else { fatalError("Cannot open the index at \(p)") }
     try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p)
     db.exec("""
-    PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+    PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS sess(id INTEGER PRIMARY KEY, agent TEXT, sid TEXT, title TEXT DEFAULT '', cwd TEXT DEFAULT '',
       started REAL DEFAULT 0, updated REAL DEFAULT 0, root TEXT DEFAULT '', auto INT DEFAULT 0, need TEXT DEFAULT '', desktop TEXT DEFAULT '', UNIQUE(agent,sid));
     CREATE TABLE IF NOT EXISTS doc(id INTEGER PRIMARY KEY, sess INT, role TEXT, ts REAL, text TEXT, uid TEXT UNIQUE);

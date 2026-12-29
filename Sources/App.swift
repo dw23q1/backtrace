@@ -32,7 +32,8 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
 
     var file: Made? { switch current { case .made(let m), .opened(let m): return m; default: return nil } }
 
-    var isWaiting: Bool { if text.isEmpty, case .talk(let t) = current { return !t.need.isEmpty }; return false }
+    var isWaiting: Bool { if text.isEmpty, case .talk(let t) = current { return !t.need.isEmpty && !t.dismissed }; return false }
+    var isDismissed: Bool { if text.isEmpty, case .talk(let t) = current { return t.dismissed }; return false }
     func cycle(_ d: Int) { let a = Scope.allCases; scope = a[(a.firstIndex(of: scope)! + d + a.count) % a.count] }
 
     private let q = DispatchQueue(label: "backtrace.engine", qos: .userInitiated)
@@ -68,11 +69,13 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
                 if scope != .artifacts {
                     let w = s.waiting(limit: scope == .all ? 4 : 12), n = scope == .all ? 4 : 20
                     if !w.isEmpty { g.append(("Waiting for you", w.map { .talk($0) })) }
-                    let r = s.latest(limit: n + w.count).filter { t in !w.contains { $0.id == t.id } }.prefix(n)
+                    let put = scope == .talks ? s.waiting(dismissed: true) : []
+                    let r = s.latest(limit: n + w.count + put.count).filter { t in !(w + put).contains { $0.id == t.id } }.prefix(n)
                     var mix = r.map { (Item.talk($0), $0.updated) }
                     // Files get their own places, so opening many of them never pushes the conversations out
                     if scope == .all { mix += s.opened(limit: 3).map { (Item.opened($0), $0.opened) }; mix.sort { $0.1 > $1.1 } }
                     if !mix.isEmpty { g.append(("Recent", mix.map { $0.0 })) }
+                    if !put.isEmpty { g.append(("Dismissed", put.map { .talk($0) })) }
                     if scope == .all { let f = s.recent(limit: 6); if !f.isEmpty { g.append(("Artifacts", f.map { .made($0) })) } }
                 } else {
                     for m in s.recent(kind: kind, limit: 80) { // group by date
@@ -154,12 +157,28 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
     }
     func dismiss() {
         guard isWaiting, case .talk(let t) = current else { return }
+        undoable.append(t)
         work { s, _ in s.dismiss(t) }
-        flash("Dismissed until there is new activity"); ask()
+        flash("Dismissed. ⌘Z to undo", 5); ask()
     }
-    func flash(_ s: String) {
+    private var undoable: [Talk] = []
+    /// One key for both directions, so putting something back is as easy as putting it aside.
+    func toggleDismiss() {
+        if isDismissed, case .talk(let t) = current { putBack(t) } else { dismiss() }
+    }
+    /// False when there is nothing to undo, so ⌘Z can go to the search field instead.
+    func undoDismiss() -> Bool {
+        guard text.isEmpty, let t = undoable.popLast() else { return false }
+        putBack(t); return true
+    }
+    private func putBack(_ t: Talk) {
+        undoable.removeAll { $0.id == t.id }
+        work { s, _ in s.restore(t) }
+        flash("Back in Waiting for you"); ask()
+    }
+    func flash(_ s: String, _ seconds: Double = 2) {
         toast = s
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.toast == s { self.toast = "" } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if self.toast == s { self.toast = "" } }
     }
 }
 
@@ -270,7 +289,7 @@ struct Root: View {
             Spacer()
             switch m.current {
             case .talk:
-                if m.isWaiting { Key("Dismiss", "⌘⌫", m.dismiss) }
+                if m.isWaiting { Key("Dismiss", "⌘D", m.dismiss) } else if m.isDismissed { Key("Restore", "⌘D", m.toggleDismiss) }
                 Key("Copy Handoff", "⌘C", m.copy); Key("Resume", "↩", m.open)
             case .made(let f), .opened(let f):
                 if f.sess != 0 { Key("Source", "⌘↩", m.source) }
@@ -531,13 +550,14 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         let ed = panel.firstResponder as? NSTextView
         switch Int(e.keyCode) {
         case kVK_Return: m.source()
-        case kVK_Delete where m.text.isEmpty: m.dismiss()
+        // Not ⌘⌫: that clears the search field, and one press too many used to dismiss conversations
+        case kVK_ANSI_D: if !e.isARepeat { m.toggleDismiss() }
         case kVK_ANSI_R: m.reveal()
         case kVK_ANSI_C: if let ed, ed.selectedRange().length > 0 { ed.copy(nil) } else { m.copy() }
         case kVK_ANSI_V: ed?.paste(nil)
         case kVK_ANSI_X: ed?.cut(nil)
         case kVK_ANSI_A: ed?.selectAll(nil)
-        case kVK_ANSI_Z: ed?.undoManager?.undo()
+        case kVK_ANSI_Z: if !m.undoDismiss() { ed?.undoManager?.undo() }
         case kVK_ANSI_1: m.scope = .all
         case kVK_ANSI_2: m.scope = .artifacts
         case kVK_ANSI_3: m.scope = .talks
@@ -614,7 +634,9 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     hot(); check("hotkey-shows", d.panel.isVisible)
     check("field-focused", d.panel.firstResponder is NSTextView)
     let w = d.m.items.count; check("waiting-listed", d.m.groups.first?.0.hasPrefix("Waiting for you") == true)
-    press(kVK_Delete, "\u{7f}", .command); check("dismiss", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
+    press(kVK_Delete, "\u{7f}", .command); check("clear-key-does-not-dismiss", d.m.items.count == w)
+    press(kVK_ANSI_D, "d", .command); check("dismiss", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
+    press(kVK_ANSI_Z, "z", .command); check("undo-dismiss", d.m.groups.first?.0.hasPrefix("Waiting for you") == true && d.m.items.count == w)
     for _ in 0..<12 where d.m.isWaiting { d.m.dismiss(); spin(0.3) }
     let seen = d.m.groups.map { $0.0 }; if seen != ["Recent", "Artifacts"] { print("saw \(seen), scope \(d.m.scope), text '\(d.m.text)', visible \(d.panel.isVisible)") }
     check("recent-without-waiting", seen == ["Recent", "Artifacts"] && Set(d.m.items.map { $0.id }).count == d.m.items.count)
