@@ -60,7 +60,8 @@ The first launch reads your existing history. After that it updates in the backg
 | ⌘↩ | Go to the conversation a file came from |
 | ⌘C | Copy the file path, or the handoff brief |
 | ⌘R | Show in Finder |
-| ⌘D | Dismiss a conversation that is waiting, or restore a dismissed one (listed under Conversations) |
+| ⌘⌫ | Clear the search field. When it is already empty, dismiss a conversation that is waiting |
+| ⌘D | Dismiss, or restore a dismissed conversation (listed under Conversations) |
 | ⌘Z | Undo a dismissal, while the search field is empty |
 | ⌘, | Settings: shortcut, open at login, quit |
 

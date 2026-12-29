@@ -16,7 +16,7 @@ enum Item: Identifiable {
 enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations"; var id: String { rawValue } }
 
 @MainActor final class Model: ObservableObject {
-    @Published var text = "" { didSet { if text != oldValue { ask() } } }
+    @Published var text = "" { didSet { if text != oldValue { if text.isEmpty { quietUntil = Date().addingTimeInterval(1) }; ask() } } }
     @Published var scope = Scope.all { didSet { if scope != oldValue { ask() } } }
     @Published var kind = Kind.all { didSet { if kind != oldValue { ask() } } }
     @Published var groups: [(String, [Item])] = []
@@ -165,6 +165,15 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
         flash("Dismissed. ⌘Z to undo", 5); ask()
     }
     private var undoable: [Talk] = []
+    private var quietUntil = Date.distantPast
+    /// ⌘⌫ clears the search field, and dismisses when the field is already empty. Holding it down, or pressing once more
+    /// right after clearing, does nothing: that is how conversations used to be dismissed by accident.
+    /// Returns false when the search field should handle the key.
+    func deleteKey(held: Bool) -> Bool {
+        guard text.isEmpty else { return false }
+        if held || Date() < quietUntil { quietUntil = Date().addingTimeInterval(1) } else { dismiss() }
+        return true
+    }
     /// One key for both directions, so putting something back is as easy as putting it aside.
     func toggleDismiss() {
         if isDismissed, case .talk(let t) = current { putBack(t) } else { dismiss() }
@@ -292,7 +301,7 @@ struct Root: View {
             Spacer()
             switch m.current {
             case .talk:
-                if m.isWaiting { Key("Dismiss", "⌘D", m.dismiss) } else if m.isDismissed { Key("Restore", "⌘D", m.toggleDismiss) }
+                if m.isWaiting { Key("Dismiss", "⌘⌫", m.dismiss) } else if m.isDismissed { Key("Restore", "⌘D", m.toggleDismiss) }
                 Key("Copy Handoff", "⌘C", m.copy); Key("Resume", "↩", m.open)
             case .made(let f), .opened(let f):
                 if f.sess != 0 { Key("Source", "⌘↩", m.source) }
@@ -556,7 +565,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         let ed = panel.firstResponder as? NSTextView
         switch Int(e.keyCode) {
         case kVK_Return: m.source()
-        // Not ⌘⌫: that clears the search field, and one press too many used to dismiss conversations
+        case kVK_Delete: return m.deleteKey(held: e.isARepeat)
         case kVK_ANSI_D: if !e.isARepeat { m.toggleDismiss() }
         case kVK_ANSI_R: m.reveal()
         case kVK_ANSI_C: if let ed, ed.selectedRange().length > 0 { ed.copy(nil) } else { m.copy() }
@@ -640,7 +649,9 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     hot(); check("hotkey-shows", d.panel.isVisible)
     check("field-focused", d.panel.firstResponder is NSTextView)
     let w = d.m.items.count; check("waiting-listed", d.m.groups.first?.0.hasPrefix("Waiting for you") == true)
-    press(kVK_Delete, "\u{7f}", .command); check("clear-key-does-not-dismiss", d.m.items.count == w)
+    d.m.text = "x"; d.m.text = ""; spin(0.3); press(kVK_Delete, "\u{7f}", .command); check("clear-key-does-not-dismiss", d.m.items.count == w)
+    spin(1.2); press(kVK_Delete, "\u{7f}", .command); check("delete-dismisses", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
+    press(kVK_ANSI_Z, "z", .command); check("undo-delete", d.m.groups.first?.0.hasPrefix("Waiting for you") == true && d.m.items.count == w)
     press(kVK_ANSI_D, "d", .command); check("dismiss", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
     press(kVK_ANSI_Z, "z", .command); check("undo-dismiss", d.m.groups.first?.0.hasPrefix("Waiting for you") == true && d.m.items.count == w)
     for _ in 0..<12 where d.m.isWaiting { d.m.dismiss(); spin(0.3) }

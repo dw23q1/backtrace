@@ -119,7 +119,7 @@ class Backtrace(unittest.TestCase):
         for _ in range(3):  # someone using the Mac can take the keyboard away; only then is another try fair
             shutil.rmtree(self.home / "Library", ignore_errors=True); self.run_("--index"); out = self.run_("--selftest")
             if "focus-lost" not in out: break
-        self.assertEqual((out.count("ok "), out.count("FAIL")), (19, 0), out)
+        self.assertEqual((out.count("ok "), out.count("FAIL")), (21, 0), out)
     def test_shell_quoting(self): self.assertIn("cd '/tmp/a'\\''b; rm -rf x' && codex resume", self.run_("阿尔帕卡接口"))
     def test_same_line_logged_twice(self):
         (self.proj.parent / "-q").mkdir(exist_ok=True)
