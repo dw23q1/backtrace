@@ -15,6 +15,12 @@ func cli(_ a: [String]) -> Int32 {
         for t in s.waiting() { print("\(ago(t.updated))\t\(label(t.agent))\t\(t.title)\n\t\(Lex.oneLine(t.need, 160))") }
         return 0
     }
+    if a[0] == "--running" {
+        let l = s.running()
+        if l.isEmpty { print("Nothing is running") }
+        for t in l { print("\(t.live!.text)\t\(label(t.agent))\(t.account.isEmpty ? "" : " (\(t.account))")\t\(t.title)\t\(t.cwd)") }
+        return 0
+    }
     if a[0] == "--artifacts" {
         let w = a.dropFirst().joined(separator: " ")
         for m in w.isEmpty ? s.recent(kind: .all, limit: 40) : s.run(w, artifacts: 40).made { print("\(m.whenText)\t\(label(m.agent))\t\(m.name)\t\(m.path)") }
@@ -22,14 +28,14 @@ func cli(_ a: [String]) -> Int32 {
     }
     let handoff = a[0] == "--handoff"
     let q = a.dropFirst(a[0].hasPrefix("--") ? 1 : 0).joined(separator: " ")
-    if a[0].hasPrefix("--") && !handoff || q.isEmpty { print("Usage: backtrace <what you remember> | --handoff <what you remember> | --artifacts [what you remember] | --waiting | --index"); return a[0] == "--help" ? 0 : 2 }
+    if a[0].hasPrefix("--") && !handoff || q.isEmpty { print("Usage: backtrace <what you remember> | --handoff <what you remember> | --artifacts [what you remember] | --waiting | --running | --index"); return a[0] == "--help" ? 0 : 2 }
     let r = s.run(q)
     if handoff { guard let t = r.talks.first else { print("Nothing found"); return 1 }; print(s.handoff(t)); return 0 }
     if r.talks.isEmpty && r.made.isEmpty { print("Nothing found"); return 1 }
     if !r.made.isEmpty { print("Artifacts") }
     for m in r.made { print("  \(m.name)  [\(m.whenText) · \(label(m.agent)) · \(m.talk)]\n    \(m.path)" + (m.quote.isEmpty ? "" : "\n    “\(m.quote)”")) }
     if !r.talks.isEmpty { print("Conversations") }
-    for t in r.talks { print("  \(t.title)  [\(ago(t.updated)) · \(label(t.agent))]\n    \(t.quote)\n    \(resumeCommand(t) ?? "")") }
+    for t in r.talks { print("  \(t.title)  [\(ago(t.updated)) · \(label(t.agent))\(t.account.isEmpty ? "" : " · " + t.account)]\n    \(t.quote)\n    \(resumeCommand(t) ?? "")") }
     return 0
 }
 

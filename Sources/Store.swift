@@ -85,6 +85,8 @@ enum Config {
     private static func full(_ p: String) -> String { p.hasPrefix("~/") ? Paths.home + p.dropFirst(1) : p }
     static func path(_ k: String) -> String { full(raw[k] as? String ?? "") }
     static let moved = (raw["movedFolders"] as? [String: String] ?? [:]).map { (full($0.key), full($0.value)) }
+    /// Names for the Claude accounts, by settings folder.
+    static let accounts = Dictionary((raw["claudeAccounts"] as? [String: String] ?? [:]).map { (full($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
     /// Conversations deleted in their own app are forgotten here too, unless this is set.
     static let keepDeleted = raw["keepDeleted"] as? Bool ?? false
     /// Search inside documents. Turning this off also removes what was read.
@@ -120,5 +122,8 @@ func openStore() -> DB {
     CREATE TABLE IF NOT EXISTS held(path TEXT PRIMARY KEY, real TEXT);
     CREATE TABLE IF NOT EXISTS dismissed(root TEXT PRIMARY KEY, at REAL);
     """)
+    // home: the Claude settings folder a conversation is stored in, when it is not the usual one. acct: the settings folder of the account it ran on.
+    for c in ["home", "acct"] where db.one("SELECT count(*) FROM pragma_table_info('sess') WHERE name=?", [c]) == 0 { db.exec("ALTER TABLE sess ADD COLUMN \(c) TEXT DEFAULT ''") }
+    if Accounts.all.isEmpty { Accounts.load() }
     return db
 }

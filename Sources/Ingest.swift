@@ -30,8 +30,9 @@ final class Ingest {
         let seen = Ingest.lastOpened()
         // If another process is already updating, use the index as it is
         guard db.begin() else { return }
+        Accounts.load()
         reclean()
-        claude(); codex(); opencode(); hermes(); desktop(); dropFolder(); roots()
+        Accounts.all.forEach(claude); codex(); opencode(); hermes(); desktop(); dropFolder(); roots()
         let gone = Config.keepDeleted ? 0 : forget()
         for (p, t) in seen where opened(p, t) { added += 1 }
         db.exec("COMMIT")
@@ -45,10 +46,11 @@ final class Ingest {
     private func forget() -> Int {
         var gone: [Int] = []
         // Claude Code clears out old conversations by itself. Those were not deleted by the user, and finding old things is the point, so they stay.
-        let set = (try? Data(contentsOf: URL(fileURLWithPath: Paths.home + "/.claude/settings.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let kept = Date().timeIntervalSince1970 - ((set?["cleanupPeriodDays"] as? Double ?? 30) - 1) * 86400
-        db.run("SELECT id,agent,sid,updated FROM sess") { r in
-            if let a = self.alive[r.str(1)], !a.contains(r.str(2)), r.str(1) != "claude" || r.dbl(3) > kept { gone.append(r.int(0)) }
+        var kept: [String: Double] = [:]
+        for a in Accounts.all { kept[a.dir] = Date().timeIntervalSince1970 - ((Accounts.object(a.dir + "/settings.json")?["cleanupPeriodDays"] as? Double ?? 30) - 1) * 86400 }
+        db.run("SELECT id,agent,sid,updated,home FROM sess") { r in
+            let dir = r.str(4).isEmpty ? Accounts.main : r.str(4), claude = r.str(1) == "claude"
+            if let a = self.alive[claude ? dir : r.str(1)], !a.contains(r.str(2)), !claude || r.dbl(3) > kept[dir] ?? .infinity { gone.append(r.int(0)) }
         }
         for s in gone {
             var docs: [Int] = []
@@ -212,11 +214,11 @@ final class Ingest {
         db.run("INSERT OR REPLACE INTO mark VALUES(?,?,?)", [path, pos, size])
     }
 
-    func claude() {
-        let root = Paths.home + "/.claude/projects"
+    func claude(_ account: Accounts.Account) {
+        let root = account.dir + "/projects"
         guard let dirs = try? fm.contentsOfDirectory(atPath: root) else { return }
         var ids = Set<String>(), whole = true
-        defer { if whole { alive["claude"] = ids } }
+        defer { if whole { alive[account.dir] = ids } }
         for dir in dirs {
             if dir.contains("-var-folders-") || Config.ignored(dir) { continue }
             var isDir: ObjCBool = false
@@ -263,8 +265,11 @@ final class Ingest {
                         }
                     }
                 }
+                if s != 0 { db.run("UPDATE sess SET home=?,acct=? WHERE id=? AND acct=''", [account.dir == Accounts.main ? "" : account.dir, account.dir, s]) }
             }
         }
+        // Conversations stored before accounts were told apart
+        if account.dir == Accounts.main { db.run("UPDATE sess SET acct=? WHERE agent='claude' AND acct=''", [account.dir]) }
     }
 
     // MARK: Codex
@@ -328,6 +333,12 @@ final class Ingest {
             newest = max(newest, r.dbl(2))
             self.add(s, "user", r.dbl(2) / 1000, d["text"] as? String ?? "", uid: "o:" + r.str(0))
         }
+        // OpenCode can run through a Claude account. The last answer decides which one a conversation belongs to.
+        let known = db.one("SELECT count(*) FROM mark WHERE src='accounts'") > 0, dir = Accounts.forOpenCode()
+        o.run("SELECT session_id,coalesce(json_extract(data,'$.model.providerID'),'') FROM session_message WHERE type='assistant' AND time_updated>? ORDER BY time_created", [known ? from : 0]) { r in
+            if let (s, _) = ids[r.str(0)] { let a = r.str(1).hasPrefix("claude") ? dir : ""; self.db.run("UPDATE sess SET acct=? WHERE id=? AND acct<>?", [a, s, a]) }
+        }
+        db.run("INSERT OR IGNORE INTO mark VALUES('accounts',1,0)")
         let settled = Date().timeIntervalSince1970 * 1000 - 20_000
         o.run("SELECT message_id,ordinal,session_id,time_created,time_updated,type,data FROM session_part WHERE type IN('text','tool') AND time_updated>? AND time_updated<?", [from, settled]) { r in
             guard let (s, cwd) = ids[r.str(2)], let d = self.json(r.str(6)) else { return }
@@ -385,6 +396,8 @@ final class Ingest {
             guard let d = fm.contents(atPath: root + "/" + f), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
                   let sid = o["cliSessionId"] as? String, db.one("SELECT count(*) FROM sess WHERE agent='claude' AND sid=?", [sid]) > 0 else { continue }
             let s = session("claude", sid, title: o["title"] as? String ?? "")
+            // The desktop app keeps each account's sessions in a folder named after its organisation
+            if let a = Accounts.all.first(where: { !$0.org.isEmpty && f.contains("/" + $0.org + "/") }) { db.run("UPDATE sess SET acct=? WHERE id=? AND acct<>?", [a.dir, s, a.dir]) }
             let p = o["postTurnSummary"] as? [String: Any] ?? [:]
             let blocked = p["status_category"] as? String == "blocked" && o["isArchived"] as? Bool != true
             let need = blocked ? Lex.redact((p["needs_action"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? p["status_detail"] as? String ?? "") : "-"

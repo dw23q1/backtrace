@@ -13,7 +13,7 @@ enum Item: Identifiable {
     var id: String { switch self { case .made(let m): return "f" + m.path; case .opened(let m): return "o" + m.path; case .talk(let t): return "t\(t.id)" } }
 }
 
-enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations"; var id: String { rawValue } }
+enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations", running = "Running"; var id: String { rawValue } }
 
 @MainActor final class Model: ObservableObject {
     @Published var text = "" { didSet { if text != oldValue { if text.isEmpty { quietUntil = Date().addingTimeInterval(1) }; ask() } } }
@@ -68,12 +68,15 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
         let my = turn, raw = text.trimmingCharacters(in: .whitespacesAndNewlines), held = keep ? current?.id : nil, scope = scope, kind = kind
         work { s, _ in
             var g: [(String, [Item])] = [], chips: [String] = []
-            if raw.isEmpty {
+            if scope == .running { g = Model.byAccount(s.running(), raw) }
+            else if raw.isEmpty {
                 if scope != .artifacts {
-                    let w = s.waiting(limit: scope == .all ? 4 : 12), n = scope == .all ? 4 : 20
+                    let live = scope == .all ? Array(s.running().filter { $0.live!.state != .open }.prefix(5)) : [], busy = Set(live.map { $0.id })
+                    if !live.isEmpty { g.append(("Running", live.map { .talk($0) })) }
+                    let w = s.waiting(limit: scope == .all ? 4 + busy.count : 12).filter { !busy.contains($0.id) }.prefix(scope == .all ? 4 : 12), n = scope == .all ? 4 : 20
                     if !w.isEmpty { g.append(("Waiting for you", w.map { .talk($0) })) }
                     let put = scope == .talks ? s.waiting(dismissed: true) : []
-                    let r = s.latest(limit: n + w.count + put.count).filter { t in !(w + put).contains { $0.id == t.id } }.prefix(n)
+                    let r = s.latest(limit: n + w.count + put.count + busy.count).filter { t in !busy.contains(t.id) && !(w + put).contains { $0.id == t.id } }.prefix(n)
                     var mix = r.map { (Item.talk($0), $0.updated) }
                     // Files get their own places, so opening many of them never pushes the conversations out
                     if scope == .all { mix += s.opened(limit: 3).map { (Item.opened($0), $0.opened) }; mix.sort { $0.1 > $1.1 } }
@@ -98,6 +101,36 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
                 guard my == self.turn else { return }
                 self.groups = g; self.chips = chips
                 self.sel = held.flatMap { h in self.items.firstIndex { $0.id == h } } ?? 0
+            }
+        }
+    }
+    /// One group per Claude account, including OpenCode when it runs through that account, then the other agents.
+    private nonisolated static func byAccount(_ live: [Talk], _ filter: String) -> [(String, [Item])] {
+        let words = filter.lowercased().split(separator: " ")
+        let shown = live.filter { t in words.allSatisfy { (t.title + " " + t.cwd + " " + t.account + " " + label(t.agent) + " " + t.quote).lowercased().contains($0) } }
+        let key = { (t: Talk) in t.account.isEmpty ? label(t.agent) : t.account }
+        var names = Accounts.all.count > 1 ? Accounts.all.map { $0.name } : []
+        for t in shown where !names.contains(key(t)) { names.append(key(t)) }
+        if shown.isEmpty { return [] }
+        return names.compactMap { n in
+            let l = shown.filter { key($0) == n }
+            return l.isEmpty && !words.isEmpty ? nil : (l.isEmpty ? n + " · nothing open" : n, l.map { .talk($0) })
+        }
+    }
+    private var last = ""
+    /// While the window is open: notices when an agent starts or stops, and keeps the minutes right.
+    func poll() {
+        guard scope == .running || scope == .all && text.isEmpty else { return }
+        let idleToo = scope == .running
+        work { s, _ in
+            let now = s.running().filter { idleToo || $0.live!.state != .open }
+            let state = now.map { "\($0.sid)\($0.live!.state)" }.sorted().joined(), all = state + now.map { $0.live!.text }.joined()
+            DispatchQueue.main.async {
+                if all == self.last { return }
+                let changed = !self.last.hasPrefix(state) || self.last.isEmpty
+                self.last = all
+                // Read what the agent just said before showing the conversation under its new heading
+                if changed, self.ready { self.work { _, i in i.all(); DispatchQueue.main.async { self.ask(keep: true) } } } else { self.ask(keep: true) }
             }
         }
     }
@@ -268,7 +301,7 @@ struct Root: View {
     @ViewBuilder var empty: some View {
         Group {
             if m.busy { VStack(spacing: 12) { ProgressView(); Text("Building the index…").foregroundStyle(.secondary) } }
-            else if m.text.isEmpty { ContentUnavailableView(m.scope == .artifacts ? "No artifacts of this type" : "Nothing here yet", systemImage: "tray") }
+            else if m.text.isEmpty { ContentUnavailableView(m.scope == .artifacts ? "No artifacts of this type" : m.scope == .running ? "Nothing is running" : "Nothing here yet", systemImage: m.scope == .running ? "moon.zzz" : "tray") }
             else { ContentUnavailableView("No results for “\(m.text)”", systemImage: "magnifyingglass", description: Text("Try another detail you remember, such as a name, a day or a file type.")) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -281,7 +314,7 @@ struct Root: View {
                             .accessibilityAddTraits(.isHeader)
                         ForEach(Array(g.1.enumerated()), id: \.element.id) { i, it in
                             let n = m.groups.prefix(gi).reduce(0) { $0 + $1.1.count } + i
-                            Row(it: it, on: n == m.sel).id(it.id)
+                            Row(it: it, on: n == m.sel, badge: m.scope != .running).id(it.id)
                                 .onTapGesture(count: 2) { m.sel = n; m.open() }
                                 .simultaneousGesture(TapGesture().onEnded { m.sel = n })
                         }
@@ -343,7 +376,7 @@ struct Shell: ViewModifier {
 }
 
 struct Row: View {
-    let it: Item, on: Bool
+    let it: Item, on: Bool, badge: Bool // the Running view already groups by account
     var body: some View {
         HStack(spacing: 11) {
             icon.frame(width: 30, height: 30)
@@ -353,8 +386,14 @@ struct Row: View {
                     Text(m.name).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
                     line("\(m.whenText) · \(m.talk.isEmpty ? "Local file" : m.talk)")
                 case .talk(let t):
-                    HStack(spacing: 6) { Text(t.title).font(.body.weight(.medium)).lineLimit(1); Spacer(minLength: 0); line(ago(t.updated)).layoutPriority(1) }
-                    line(t.quote)
+                    HStack(spacing: 6) {
+                        Text(t.title).font(.body.weight(.medium)).lineLimit(1); Spacer(minLength: 0)
+                        if let l = t.live { Status(live: l, on: on).layoutPriority(1) } else { line(ago(t.updated)).layoutPriority(1) }
+                    }
+                    HStack(spacing: 6) {
+                        if badge, !t.account.isEmpty { Badge(text: t.account, on: on) }
+                        line(t.quote.isEmpty ? tilde(t.cwd) : t.quote)
+                    }
                 }
             }
             Spacer(minLength: 0)
@@ -372,6 +411,26 @@ struct Row: View {
             if m.isWeb { Tile(symbol: "globe", color: .blue) } else { Image(nsImage: NSWorkspace.shared.icon(forFile: m.path)).resizable() }
         case .talk(let t): AgentIcon(agent: t.agent)
         }
+    }
+}
+
+struct Status: View {
+    let live: Live, on: Bool
+    var color: Color { switch live.state { case .working: .green; case .needsYou: .orange; case .open: .gray } }
+    var body: some View {
+        HStack(spacing: 5) { Circle().fill(color).frame(width: 7, height: 7); Text(live.text).font(.subheadline).monospacedDigit().foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.9)) : AnyShapeStyle(.secondary)).lineLimit(1) }
+            .accessibilityElement(children: .combine)
+    }
+}
+/// Which Claude account a conversation ran on. Shown only when there is more than one.
+struct Badge: View {
+    let text: String, on: Bool
+    var body: some View {
+        Text(text).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.tail).frame(maxWidth: 110).fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+            .background(on ? AnyShapeStyle(.white.opacity(0.22)) : AnyShapeStyle(.quaternary), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .accessibilityLabel("Account: " + text)
     }
 }
 
@@ -461,9 +520,10 @@ struct Preview: View {
             AgentIcon(agent: t.agent).frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(t.title).font(.title2.weight(.semibold)).lineLimit(2).textSelection(.enabled)
-                Text("\(label(t.agent)) · \(tilde(t.cwd))").font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(([label(t.agent), t.account, tilde(t.cwd)].filter { !$0.isEmpty }).joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
         }
+        if let l = t.live { Status(live: l, on: false) }
         if m.isWaiting {
             card { Label("Waiting for you", systemImage: "bubble.left.and.exclamationmark.bubble.right.fill").font(.callout.weight(.semibold)).foregroundStyle(.orange); Text(rich(t.need, 500)).lineSpacing(3).textSelection(.enabled) }
         }
@@ -531,6 +591,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in MainActor.assumeIsolated { self.key(e) } ? nil : e }
         m.start()
         Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { _ in Task { @MainActor in if !self.panel.isVisible { self.m.refresh() } } }
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in Task { @MainActor in if self.panel.isVisible { self.m.poll() } } }
         if showNow || !hotOK { show(); warn() } // without a working shortcut there would be no sign of the app
     }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return false }
@@ -576,6 +637,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         case kVK_ANSI_1: m.scope = .all
         case kVK_ANSI_2: m.scope = .artifacts
         case kVK_ANSI_3: m.scope = .talks
+        case kVK_ANSI_4: m.scope = .running
         case kVK_ANSI_W: panel.orderOut(nil)
         case kVK_ANSI_Comma: settings()
         default: return false
@@ -611,7 +673,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     withExtendedLifetime(d) { app.run() }
 }
 
-/// For checks: renders the interface to an image. --snapshot out.png light|dark [All|Artifacts|Conversations] [query]
+/// For checks: renders the interface to an image. --snapshot out.png light|dark [All|Artifacts|Conversations|Running] [query]
 @MainActor func snapshot(_ out: String, _ rest: [String]) {
     let m = Model(), w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.borderless], backing: .buffered, defer: false)
     w.appearance = NSAppearance(named: rest[0] == "dark" ? .darkAqua : .aqua)
@@ -620,7 +682,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     if rest.count > 1, let s = Scope(rawValue: rest[1]) { m.scope = s; rest.remove(at: 1) }
     m.text = rest.dropFirst().joined(separator: " "); m.ask()
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
-    for g in m.groups { print("\(g.0): " + g.1.map { i in switch i { case .talk(let t): t.title; case .made(let f), .opened(let f): f.name + " (\(f.whenText))" } }.joined(separator: " | ")) }
+    for g in m.groups { print("\(g.0): " + g.1.map { i in switch i { case .talk(let t): t.title + (t.live.map { " (\($0.text))" } ?? ""); case .made(let f), .opened(let f): f.name + " (\(f.whenText))" } }.joined(separator: " | ")) }
     let r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
     v.cacheDisplay(in: v.bounds, to: r)
     try? r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out))

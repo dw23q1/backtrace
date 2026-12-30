@@ -15,6 +15,8 @@ The people and files in these screenshots are made up.
 - **Searches inside files.** Many files have names like `final.md`. Backtrace also looks at the text of Markdown, web pages, PDF, Word, Excel, PowerPoint, CSV and plain text files that your agents made, and shows the passage that matched.
 - **Knows which day a report is about.** “The 30 November report” finds `2026-11-30.pdf`, or a file in a `2026-11-30` folder, even if it was made the next day.
 - **Finds files that have moved.** If a file is no longer where the agent saved it, Backtrace asks Spotlight for its name.
+- **Shows what is running.** The Running view lists the conversations your agents have open, whether each one is working or idle, and for how long.
+- **Tells Claude accounts apart.** If you use more than one Claude account on the same Mac, each conversation shows which one it ran on, including OpenCode conversations that run through Claude.
 - **Shows what is waiting for you.** With an empty search it lists conversations that stopped on a question to you.
 - **Keeps what you opened at hand.** Documents you opened in the last 30 days, in any app, appear in Recent and Artifacts by the time you opened them, even if no agent made them.
 - **Hands work to another agent.** ⌘C copies a conversation as a short Markdown brief: what you asked for, the latest conclusions, the files, and the command to resume it.
@@ -55,7 +57,7 @@ The first launch reads your existing history. After that it updates in the backg
 | Key | Action |
 |---|---|
 | ⌥N | Show or hide. You can change it in Settings |
-| Tab, or ⌘1 ⌘2 ⌘3 | Switch between All, Artifacts and Conversations |
+| Tab, or ⌘1 ⌘2 ⌘3 ⌘4 | Switch between All, Artifacts, Conversations and Running |
 | ↩ | Open the file or resume the conversation |
 | ⌘↩ | Go to the conversation a file came from |
 | ⌘C | Copy the file path, or the handoff brief |
@@ -74,11 +76,14 @@ backtrace "kyoto web page last week"
 backtrace --artifacts "rental"     # files only; leave out the words to list recent ones
 backtrace --handoff "kyoto"        # brief for the top match
 backtrace --waiting                # conversations waiting for you
+backtrace --running                # conversations the agents have open now
 ```
 
 ## Privacy
 
 Backtrace only reads the agents’ histories and never changes them. To search inside files, it reads documents your agents made or mentioned and keeps their text in its index. For documents you only opened yourself, it takes the path and time that macOS already keeps in Spotlight, not the contents. The command line lists those file names too, so an agent that runs it can see them. Its index is in `~/Library/Application Support/Backtrace/`, readable only by you. Delete that folder and it is rebuilt; you lose only your dismissals and settings.
+
+To tell accounts apart, Backtrace reads the plan and organisation from Claude Code’s settings file. It does not read sign-in tokens.
 
 Passwords and API keys in common formats are removed before anything is stored. This works by pattern matching, so it can miss some.
 
@@ -94,6 +99,7 @@ Create `config.json` in the folder above. Every key is optional.
   "movedFolders": { "/Users/oldname/": "~/" },
   "ignoreFoldersContaining": ["-evals-"],
   "backgroundFolders": ["~/agents/nightly"],
+  "claudeAccounts": { "~/.claude-work": "Work" },
   "keepDeleted": false,
   "searchInsideFiles": true
 }
@@ -103,12 +109,14 @@ Create `config.json` in the folder above. Every key is optional.
 - `movedFolders`: where old paths live now, for example after changing computers.
 - `ignoreFoldersContaining`: skip conversations started in matching folders.
 - `backgroundFolders`: rank automated conversations lower and keep them out of the first view. OpenCode only.
+- `claudeAccounts`: your own names for Claude accounts, by settings folder. Without this, a team account shows its organisation and a personal one shows “Personal”.
 - `keepDeleted`: set to `true` to keep finding conversations you deleted in their own app.
 - `searchInsideFiles`: set to `false` to stop reading documents and remove the text already read.
 
 ## Limits
 
 - It does not cover ChatGPT or Claude on the web, and it cannot read scanned pages or files that are only in iCloud. For very long documents it reads the first 110,000 characters or so, and for CSV files only the start.
+- The Running view covers Claude Code, Codex and OpenCode, not Hermes. OpenCode conversations appear only while they are working, and disappear if nothing has been written for an hour. Second Claude accounts are found in folders named `~/.claude-…`.
 - It reads the agents’ own storage formats, which are undocumented. An update to one of them can break its reader.
 
 ## Development
@@ -126,6 +134,7 @@ The window test is skipped by default, because it opens and closes the real wind
 | `Words.swift` | Matches Chinese and English words for the same thing |
 | `Ingest.swift` | Reads each agent’s history |
 | `Body.swift` | Reads the text in documents, and dates in file names |
+| `Running.swift` | What is running now, and Claude accounts |
 | `Search.swift` | Ranking and handoff briefs |
 | `Store.swift` | SQLite index and settings |
 | `App.swift` | Interface |

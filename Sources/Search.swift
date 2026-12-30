@@ -2,6 +2,7 @@ import Foundation
 
 struct Talk { // one conversation
     var id = 0, agent = "", sid = "", title = "", cwd = "", updated = 0.0, auto = false, desktop = ""
+    var account = "", home = "", live: Live?
     var need = "", dismissed = false, docID = 0, quote = "", role = "", score = 0.0
 }
 struct Made { // one artifact
@@ -320,7 +321,7 @@ final class Search {
             let r = roots[t.id] ?? ""
             if !r.isEmpty && !seen.insert(r).inserted { continue }
             if t.score < (talks.first?.score ?? 0) * 0.4 { break }
-            fill(&t, q); out.append(t)
+            fill(&t, q); tag(&t); out.append(t)
         }
         return (q, out, made)
     }
@@ -392,8 +393,13 @@ final class Search {
             out.append(t)
         }
         out = Array(out.prefix(limit))
-        for i in out.indices where out[i].title.isEmpty { out[i].title = Lex.oneLine(firstAsk(out[i].id), 30) }
+        for i in out.indices { tag(&out[i]); if out[i].title.isEmpty { out[i].title = Lex.oneLine(firstAsk(out[i].id), 30) } }
         return out
+    }
+    private func tag(_ t: inout Talk) {
+        var a = "", h = ""
+        db.run("SELECT acct,home FROM sess WHERE id=?", [t.id]) { a = $0.str(0); h = $0.str(1) }
+        t.account = Accounts.name(a); t.home = h
     }
     /// Files with their folder in front when the name alone says nothing.
     private static func shown(_ path: String, _ name: String, _ common: Set<String> = []) -> String {
@@ -446,9 +452,29 @@ final class Search {
             out.append(Talk(id: r.int(0), agent: r.str(1), sid: r.str(2), title: r.str(3), cwd: r.str(4), updated: r.dbl(5), desktop: r.str(6)))
         }
         for i in out.indices {
+            tag(&out[i])
             db.run("SELECT id,text,role FROM doc WHERE sess=? ORDER BY ts DESC,id DESC LIMIT 1", [out[i].id]) { out[i].docID = $0.int(0); out[i].quote = Lex.oneLine($0.str(1), 110); out[i].role = $0.str(2) }
             if out[i].title.isEmpty { out[i].title = Lex.oneLine(firstAsk(out[i].id), 30) }
         }
+        return out
+    }
+    private var seenLive: (at: Date, talks: [Talk]) = (.distantPast, [])
+    /// Conversations an agent has open: working ones first, then by how recently they changed.
+    func running() -> [Talk] {
+        if Date().timeIntervalSince(seenLive.at) < 1.5 { return seenLive.talks }
+        var out: [Talk] = []
+        for l in Running.now(db) {
+            let id = db.one("SELECT id FROM sess WHERE agent=? AND sid=?", [l.agent, l.sid])
+            // A conversation that just began may not be in the index yet
+            var t = (id > 0 ? talk(id) : nil) ?? Talk(id: -l.pid, agent: l.agent, sid: l.sid, cwd: l.cwd)
+            if !l.title.isEmpty { t.title = Lex.redact(l.title) }
+            if t.title.isEmpty || t.title == "(untitled)" { t.title = "New conversation" }
+            t.live = l
+            db.run("SELECT id,text,role FROM doc WHERE sess=? AND role='user' ORDER BY ts DESC,id DESC LIMIT 1", [t.id]) { t.docID = $0.int(0); t.quote = Lex.oneLine($0.str(1), 110); t.role = $0.str(2) }
+            out.append(t)
+        }
+        out.sort { ($0.live!.state.rawValue, -$0.live!.since) < ($1.live!.state.rawValue, -$1.live!.since) }
+        seenLive = (Date(), out)
         return out
     }
     func dismiss(_ t: Talk) { db.run("INSERT OR REPLACE INTO dismissed SELECT root,? FROM sess WHERE id=?", [Date().timeIntervalSince1970, t.id]) }
@@ -466,6 +492,7 @@ final class Search {
     func talk(_ id: Int) -> Talk? {
         var t: Talk?
         db.run("SELECT id,agent,sid,title,cwd,updated,desktop FROM sess WHERE id=?", [id]) { t = Talk(id: $0.int(0), agent: $0.str(1), sid: $0.str(2), title: $0.str(3), cwd: $0.str(4), updated: $0.dbl(5), desktop: $0.str(6)) }
+        if t != nil { tag(&t!) }
         if t?.title.isEmpty == true { t!.title = Lex.oneLine(firstAsk(id), 30) }
         return t
     }
@@ -511,7 +538,7 @@ func resumeCommand(_ t: Talk) -> String? {
     guard t.sid.range(of: #"^[A-Za-z0-9_\-]+$"#, options: .regularExpression) != nil else { return nil }
     let cd = t.cwd.isEmpty ? "" : "cd '\(t.cwd.replacingOccurrences(of: "'", with: "'\\''"))' && "
     switch t.agent {
-    case "claude": return cd + "claude --resume \(t.sid)"
+    case "claude": return cd + (t.home.isEmpty ? "" : "CLAUDE_CONFIG_DIR='\(t.home.replacingOccurrences(of: "'", with: "'\\''"))' ") + "claude --resume \(t.sid)"
     case "codex": return cd + "codex resume \(t.sid)"
     case "opencode": return cd + "opencode --session \(t.sid)"
     case "hermes": return cd + "hermes --resume \(t.sid)"
