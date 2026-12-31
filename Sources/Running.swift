@@ -5,7 +5,9 @@ import Darwin
 enum Accounts {
     struct Account { let dir: String, org: String, name: String }
     static let main = Paths.home + "/.claude"
-    nonisolated(unsafe) private(set) static var all: [Account] = []
+    nonisolated(unsafe) private static var known: [Account] = []
+    private static let lock = NSLock() // the index is updated on one queue and searched on another
+    static var all: [Account] { lock.lock(); defer { lock.unlock() }; return known }
 
     static func load() {
         let fm = FileManager.default
@@ -21,10 +23,10 @@ enum Accounts {
             if out.contains(where: { $0.name == name }) { name += " (" + (d as NSString).lastPathComponent + ")" }
             out.append(Account(dir: d, org: o["organizationUuid"] as? String ?? "", name: name))
         }
-        all = out
+        lock.lock(); known = out; lock.unlock()
     }
     /// Empty when there is only one account, because then the name says nothing.
-    static func name(_ dir: String) -> String { all.count < 2 ? "" : all.first { $0.dir == dir }?.name ?? "" }
+    static func name(_ dir: String) -> String { let all = all; return all.count < 2 ? "" : all.first { $0.dir == dir }?.name ?? "" }
     /// The settings folder OpenCode uses when it runs through Claude.
     static func forOpenCode() -> String {
         for f in ["opencode.json", "opencode.jsonc"] {
@@ -42,8 +44,8 @@ struct Live {
     enum State: Int { case working, needsYou, open }
     var agent = "", sid = "", state = State.open, since = 0.0, title = "", cwd = "", pid = 0
     var text: String {
-        let m = Int(max(0, Date().timeIntervalSince1970 - since) / 60), t = m < 1 ? "just now" : m < 60 ? "\(m) min" : m < 1440 ? "\(m / 60) h" : "\(m / 1440) d"
-        switch state { case .working: return m < 1 ? "Working" : "Working · " + t; case .needsYou: return "Needs you"; case .open: return m < 1 ? "Idle" : "Idle · " + t }
+        let m = since > 0 ? Int(max(0, Date().timeIntervalSince1970 - since) / 60) : 0, t = m < 60 ? L("\(m) min", "\(m) 分钟") : m < 1440 ? L("\(m / 60) h", "\(m / 60) 小时") : L("\(m / 1440) d", "\(m / 1440) 天")
+        switch state { case .working: return L("Working", "进行中") + (m < 1 ? "" : " · " + t); case .needsYou: return L("Needs you", "等你处理"); case .open: return L("Idle", "空闲") + (m < 1 ? "" : " · " + t) }
     }
 }
 
@@ -84,10 +86,11 @@ enum Running {
         var r: [Live] = []
         for sid in Set(held.split(separator: "\n").filter { $0.hasPrefix("n") && $0.hasSuffix(".lock") }.map { String(($0 as NSString).lastPathComponent.dropLast(5)) }) {
             var log = "", sub = false
-            db.run("SELECT src FROM mark WHERE src LIKE '%'||?||'.jsonl' LIMIT 1", [sid]) { log = $0.str(0) }
+            db.run("SELECT src FROM mark WHERE src LIKE '%'||?||'%.jsonl' ORDER BY src DESC LIMIT 1", [sid]) { log = $0.str(0) }
             db.run("SELECT auto FROM sess WHERE agent='codex' AND sid=?", [sid]) { sub = $0.int(0) == 1 }
             if sub || log.isEmpty { continue }
             let (busy, since) = lastTurn(log)
+            if since == 0 { continue } // opened, but nothing was ever asked in it
             r.append(Live(agent: "codex", sid: sid, state: busy ? .working : .open, since: since))
         }
         return r

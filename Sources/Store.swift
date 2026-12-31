@@ -84,7 +84,7 @@ enum Config {
     private static let raw = (FileManager.default.contents(atPath: Paths.support + "/config.json").flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] ?? [:]
     private static func full(_ p: String) -> String { p.hasPrefix("~/") ? Paths.home + p.dropFirst(1) : p }
     static func path(_ k: String) -> String { full(raw[k] as? String ?? "") }
-    static let moved = (raw["movedFolders"] as? [String: String] ?? [:]).map { (full($0.key), full($0.value)) }
+    static let moved = (raw["movedFolders"] as? [String: String] ?? [:]).map { (full($0.key), full($0.value)) }.sorted { $0.0.count > $1.0.count }
     /// Names for the Claude accounts, by settings folder.
     static let accounts = Dictionary((raw["claudeAccounts"] as? [String: String] ?? [:]).map { (full($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
     /// Conversations deleted in their own app are forgotten here too, unless this is set.
@@ -98,7 +98,22 @@ enum Config {
     static func ignored(_ dir: String) -> Bool { ignore.contains { dir.contains($0) } }
 }
 
+/// Small settings kept next to the index.
+enum Prefs {
+    static func read(_ name: String) -> Data? { FileManager.default.contents(atPath: Paths.support + "/" + name) }
+    static func text(_ name: String) -> String { read(name).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? "" }
+    /// nil removes the setting.
+    static func write(_ d: Data?, _ name: String) {
+        let p = Paths.support + "/" + name
+        guard let d else { try? FileManager.default.removeItem(atPath: p); return }
+        try? FileManager.default.createDirectory(atPath: Paths.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? d.write(to: URL(fileURLWithPath: p), options: .atomic)
+    }
+}
+
+private let opening = NSLock() // the window opens it from more than one queue
 func openStore() -> DB {
+    opening.lock(); defer { opening.unlock() }
     let fm = FileManager.default
     try? fm.createDirectory(atPath: Paths.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let p = Paths.support + "/index.sqlite"
@@ -107,7 +122,7 @@ func openStore() -> DB {
     db.exec("""
     PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS sess(id INTEGER PRIMARY KEY, agent TEXT, sid TEXT, title TEXT DEFAULT '', cwd TEXT DEFAULT '',
-      started REAL DEFAULT 0, updated REAL DEFAULT 0, root TEXT DEFAULT '', auto INT DEFAULT 0, need TEXT DEFAULT '', desktop TEXT DEFAULT '', UNIQUE(agent,sid));
+      started REAL DEFAULT 0, updated REAL DEFAULT 0, root TEXT DEFAULT '', auto INT DEFAULT 0, need TEXT DEFAULT '', desktop TEXT DEFAULT '', home TEXT DEFAULT '', acct TEXT DEFAULT '', UNIQUE(agent,sid));
     CREATE TABLE IF NOT EXISTS doc(id INTEGER PRIMARY KEY, sess INT, role TEXT, ts REAL, text TEXT, uid TEXT UNIQUE);
     CREATE INDEX IF NOT EXISTS doc_s ON doc(sess, ts);
     CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(t, p, content='', detail=column, tokenize='unicode61');
@@ -123,6 +138,7 @@ func openStore() -> DB {
     CREATE VIRTUAL TABLE IF NOT EXISTS pfts USING fts5(t, content='', detail=none, tokenize='unicode61');
     CREATE TABLE IF NOT EXISTS held(path TEXT PRIMARY KEY, real TEXT);
     CREATE TABLE IF NOT EXISTS dismissed(root TEXT PRIMARY KEY, at REAL);
+    CREATE TABLE IF NOT EXISTS removed(name TEXT PRIMARY KEY, at REAL);
     """)
     // home: the Claude settings folder a conversation is stored in, when it is not the usual one. acct: the settings folder of the account it ran on.
     for c in ["home", "acct"] where db.one("SELECT count(*) FROM pragma_table_info('sess') WHERE name=?", [c]) == 0 { db.exec("ALTER TABLE sess ADD COLUMN \(c) TEXT DEFAULT ''") }

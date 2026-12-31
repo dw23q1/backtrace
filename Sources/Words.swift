@@ -6,6 +6,24 @@ import NaturalLanguage
 enum Words {
     private static let list = """
     简历 履历 resume cv
+    澳洲 澳大 australia australian aussie
+    悉尼 sydney
+    马来 malaysia malaysian
+    新加 singapore
+    中国 china chinese
+    美国 america american
+    英国 britain british
+    日本 japan japanese
+    香港 hongkong
+    锂矿 锂电 lithium
+    电池 battery batteries
+    储能 storage
+    回收 循环 recycling recycle recycled
+    矿业 矿山 采矿 mining mine
+    能源 energy
+    金融 finance financial
+    经济 economy economic economics
+    会计 accounting
     求职 job career
     岗位 职位 role position job
     面试 interview
@@ -185,6 +203,31 @@ enum Words {
         return t
     }()
     static func same(_ w: String) -> [String] { table[w] ?? (w.hasSuffix("s") ? table[String(w.dropLast())] : nil) ?? [] }
+
+    /// Cuts out these words, but not the same characters inside other words.
+    static func without(_ gone: Set<String>, _ s: String) -> String {
+        guard s.contains(where: { gone.contains(String($0)) }) else { return s }
+        let t = NLTokenizer(unit: .word); t.string = s
+        var out = "", at = s.startIndex
+        t.enumerateTokens(in: s.startIndex..<s.endIndex) { r, _ in
+            if gone.contains(String(s[r])) { out += s[at..<r.lowerBound] + " "; at = r.upperBound }
+            return true
+        }
+        return out + s[at...]
+    }
+
+    /// Chinese words of two characters or more. Single characters side by side are joined.
+    static func split(_ s: String) -> [String] {
+        let s = String(s.lowercased().map { Lex.simplify($0) }), t = NLTokenizer(unit: .word); t.string = s
+        var out: [String] = [], loose = ""
+        func flush() { if loose.count > 1 { out.append(loose) }; loose = "" }
+        t.enumerateTokens(in: s.startIndex..<s.endIndex) { r, _ in
+            let w = String(s[r])
+            if !Lex.isCJK(w.first!) { flush() } else if w.count == 1 { loose += w } else { flush(); out.append(w) }
+            return true
+        }
+        flush(); return out
+    }
 
     /// Character pairs that straddle two words ("数据" + "网站" gives "据网") say little; this finds the others.
     /// Two single characters side by side are usually a name the dictionary does not know, so those count too.

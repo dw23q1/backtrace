@@ -136,35 +136,54 @@ final class Disk: @unchecked Sendable {
 
     // MARK: Searching
     private struct Hit { var score: Int32, folder: Int32, entry: Int32 }
+    /// "行业研究文件夹", "folder research" and "research/" ask for folders only. Nil when the search does not say so.
+    static func folderSearch(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines), l = s.lowercased()
+        var r: Substring?
+        if s.hasSuffix("/") { r = s.dropLast() }
+        else if s.hasSuffix("文件夹") || s.hasSuffix("文件夾") { r = s.dropLast(3) } else if s.hasPrefix("文件夹") || s.hasPrefix("文件夾") { r = s.dropFirst(3) }
+        else { for w in ["folders", "folder"] where r == nil { if l.hasSuffix(" " + w) { r = s.dropLast(w.count + 1) } else if l.hasPrefix(w + " ") { r = s.dropFirst(w.count + 1) } } }
+        let t = r?.trimmingCharacters(in: .whitespaces) ?? ""
+        return t.contains { $0 != "/" && $0 != "~" } ? t : nil
+    }
+    /// An app or a photo library is a folder on disk, but nobody thinks of it as one.
+    static func isFolder(_ name: String) -> Bool { !name.contains(".") || !packages.contains((name as NSString).pathExtension.lowercased()) }
+
     /// Every word has to be in the name or in the folders above it, and at least one in the name.
     /// `strong` means the best match starts with what was typed, so it is very likely the one.
-    func find(_ raw: String, limit: Int) -> (found: [Made], total: Int, strong: Bool) {
+    func find(_ raw: String, limit: Int) -> (found: [Made], total: Int, strong: Bool, folders: Int) {
+        if let f = Disk.folderSearch(raw) { let r = look(f, limit, onlyFolders: true); if r.total > 0 { return r } } // else the word may be part of a name
+        return look(raw, limit, onlyFolders: false)
+    }
+    private func look(_ raw: String, _ limit: Int, onlyFolders: Bool) -> (found: [Made], total: Int, strong: Bool, folders: Int) {
         // A pasted path and *.pdf both work: slashes and stars separate words
         let words = (raw.hasPrefix(Paths.home + "/") ? String(raw.dropFirst(Paths.home.count)) : raw).split { $0.isWhitespace || $0 == "/" || $0 == "*" }.map(String.init).filter { $0 != "~" }
         let terms = words.map(Disk.key).filter { !$0.isEmpty }
-        if terms.isEmpty { return ([], 0, false) }
+        if terms.isEmpty { return ([], 0, false, 0) }
         // "back trace" also means backtrace, and a name with spaces should count as a whole
         let whole = terms.count == 1 ? [] : [Disk.key(words.joined(separator: " ")), Disk.key(words.joined())]
         let all = list ?? Array(folders.values); list = all
-        let parts = min(all.count, 64); if parts == 0 { return ([], 0, false) }
-        var hits = [[Hit]](repeating: [], count: parts), totals = [Int](repeating: 0, count: parts)
+        let parts = min(all.count, 64); if parts == 0 { return ([], 0, false, 0) }
+        var hits = [[Hit]](repeating: [], count: parts), totals = [(all: Int, folders: Int)](repeating: (0, 0), count: parts)
         let keep = max(limit, 60) * 2
         hits.withUnsafeMutableBufferPointer { hits in totals.withUnsafeMutableBufferPointer { totals in
             let hits = hits, totals = totals // each part writes only to its own place
             DispatchQueue.concurrentPerform(iterations: parts) { n in
-                var mine: [Hit] = []
+                var mine: [Hit] = [], dirs = 0
                 let terms = terms.map { $0.map { $0 } }, whole = whole.map { $0.map { $0 } } // own copies: sharing them makes the threads wait for each other
                 for i in stride(from: n, to: all.count, by: parts) {
                     let f = all[i]
                     let above = terms.count == 1 ? [false] : terms.map { w in f.key.withUnsafeBytes { Disk.at(w, in: $0, 0, $0.count) != nil } }
                     f.keys.withUnsafeBytes { keys in f.entries.withUnsafeBufferPointer { entries in for j in entries.indices {
                         let e = entries[j]
+                        if onlyFolders && !e.isDir { continue }
                         var sum = 0, named = false, ok = true
                         for (t, w) in terms.enumerated() {
                             let s = Disk.rate(w, keys, Int(e.keyAt), Int(e.keyLen))
                             if s > 0 { named = true; sum += s } else if above[t] { sum += 100 } else { ok = false; break }
                         }
                         if !ok || !named { continue }
+                        if e.isDir { if Disk.isFolder(f.name(e)) { dirs += 1 } else if onlyFolders { continue } }
                         var score = sum / terms.count
                         for w in whole { score = max(score, Disk.rate(w, keys, Int(e.keyAt), Int(e.keyLen))) }
                         if score == 900, e.isDir { score = 1000 } // an app is known by its name without .app
@@ -172,7 +191,7 @@ final class Disk: @unchecked Sendable {
                         mine.append(Hit(score: Int32(score), folder: Int32(i), entry: Int32(j)))
                     } } }
                 }
-                totals[n] = mine.count
+                totals[n] = (mine.count, dirs)
                 mine.sort { $0.score > $1.score }
                 hits[n] = Array(mine.prefix(keep))
             }
@@ -190,9 +209,73 @@ final class Disk: @unchecked Sendable {
         let top = best.first.map { Disk.key($0.0.name) } ?? []
         let typed = [terms[0]] + whole
         let strong = String(decoding: terms.joined(), as: UTF8.self).count > 1 && (whole.isEmpty ? typed : whole).contains { top.starts(with: $0) }
-        return (best.prefix(limit).map { $0.0 }, totals.reduce(0, +), strong)
+        return (best.prefix(limit).map { $0.0 }, totals.reduce(0) { $0 + $1.all }, strong, totals.reduce(0) { $0 + $1.folders })
     }
-    private static func at(_ w: [UInt8], in a: UnsafeRawBufferPointer, _ from: Int, _ len: Int) -> Int? {
+    /// Names that are close to what was typed, best first.
+    func similar(_ raw: String, limit: Int, except: Set<String>) -> [Made] {
+        if let f = Disk.folderSearch(raw) { let r = near(f, limit, except, onlyFolders: true); if !r.isEmpty || except.contains(where: { Disk.key(($0 as NSString).lastPathComponent).starts(with: Disk.key(f)) }) { return r } }
+        return near(raw, limit, except, onlyFolders: false)
+    }
+    private func near(_ raw: String, _ limit: Int, _ except: Set<String>, onlyFolders: Bool) -> [Made] {
+        guard let q = Loose(raw) else { return [] }
+        let all = list ?? Array(folders.values), parts = min(all.count, 64); list = all
+        if parts == 0 { return [] }
+        struct Near { var folder: Int32, entry: Int32, exact: UInt32, same: UInt32, typo: UInt32, sound: UInt32, joined: UInt32, above: UInt32 }
+        let total = q.units.count
+        var near = [[Near]](repeating: [], count: parts), counts = [[Int]](repeating: [], count: parts)
+        near.withUnsafeMutableBufferPointer { near in counts.withUnsafeMutableBufferPointer { counts in
+            let near = near, counts = counts
+            DispatchQueue.concurrentPerform(iterations: parts) { n in
+                let q = Loose(copy: q)
+                var mine: [Near] = [], df = [Int](repeating: 0, count: total), row = [Int](repeating: 0, count: 48)
+                for i in stride(from: n, to: all.count, by: parts) {
+                    let f = all[i]
+                    let above = f.key.withUnsafeBytes { q.folder($0) }
+                    f.keys.withUnsafeBytes { k in for (j, e) in f.entries.enumerated() {
+                        if onlyFolders && !(e.isDir && Disk.isFolder(f.name(e))) { continue }
+                        let m = q.match(k, Int(e.keyAt), Int(e.keyLen), &row), hit = m.exact | m.same | m.typo | m.sound
+                        if hit == 0 { continue }
+                        for u in 0..<total where m.exact >> UInt32(u) & 1 == 1 { df[u] += 1 }
+                        let have = (hit | above).nonzeroBitCount
+                        if have * 5 >= total * 2, have > 1 || total == 1 || q.units[hit.trailingZeroBitCount].isWord { mine.append(Near(folder: Int32(i), entry: Int32(j), exact: m.exact, same: m.same, typo: m.typo, sound: m.sound, joined: m.joined, above: above & ~hit)) }
+                    } }
+                }
+                near[n] = mine; counts[n] = df
+            }
+        } }
+        // Rare words say more
+        let weight = (0..<total).map { u -> Double in let df = counts.reduce(0) { $0 + $1[u] }; return log(1 + Double(count) / Double(df + 1)) * (df == 0 ? 0.5 : 1) }
+        let sum = max(0.001, weight.reduce(0, +))
+        var best: [(Near, Double)] = []
+        for n in near.joined() {
+            var s = 0.0
+            for u in 0..<total { let b = UInt32(1) << UInt32(u); s += weight[u] * (n.exact & b != 0 ? 1 : n.same & b != 0 ? 0.9 : n.typo & b != 0 ? 0.75 : n.sound & b != 0 ? 0.6 : n.above & b != 0 ? 0.5 : 0) }
+            s = s / sum + 0.02 * Double(n.joined.nonzeroBitCount)
+            if s >= 0.45 { best.append((n, s)) }
+        }
+        best.sort { $0.1 > $1.1 }
+        let bar = (best.first?.1 ?? 0) * 0.65, now = Date().timeIntervalSince1970
+        var out: [Made] = []
+        for (n, score) in best.prefix(limit * 6) where score >= bar {
+            let f = all[Int(n.folder)], e = f.entries[Int(n.entry)], name = f.name(e), path = f.path + "/" + name, ext = e.isDir ? "" : (name as NSString).pathExtension.lowercased()
+            if except.contains(path) || !q.exts.isEmpty && !q.exts.contains(ext) { continue }
+            let at = modified(path); if at == 0 { continue }
+            out.append(Made(path: path, name: name, ext: ext, ts: at, score: score + 0.06 * exp(-max(0, now - at) / 2.6e6) - 0.004 * Double(min(f.depth, 12)) - (e.isDir || Kind.all.exts.contains(ext) ? 0 : 0.05), isDir: e.isDir))
+        }
+        return Array(out.sorted { ($0.score, $1.path) > ($1.score, $0.path) }.prefix(limit))
+    }
+    /// Whether the Files view would list something at this path.
+    static func covers(_ p: String) -> Bool {
+        if Config.skip.contains(where: { p == $0 || p.hasPrefix($0 + "/") }) { return false }
+        guard p.hasPrefix(Paths.home + "/") else { return false }
+        var parts = p.dropFirst(Paths.home.count + 1).split(separator: "/").map(String.init)
+        if parts.first == "Library" {
+            guard parts.count > 3, parts[1] == "Mobile Documents", parts[2] == "com~apple~CloudDocs" || parts[3] == "Documents" else { return false }
+            parts.removeFirst(3)
+        }
+        return !parts.contains { $0.hasPrefix(".") } && !parts.dropLast().contains { sealed.contains($0) || $0.contains(".") && packages.contains(($0 as NSString).pathExtension.lowercased()) }
+    }
+    static func at(_ w: [UInt8], in a: UnsafeRawBufferPointer, _ from: Int, _ len: Int) -> Int? {
         if w.count > len { return nil }
         let start = a.baseAddress! + from
         return w.withUnsafeBytes { memmem(start, len, $0.baseAddress!, w.count) }.map { UnsafeRawPointer($0) - start }

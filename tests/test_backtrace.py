@@ -5,6 +5,7 @@ Much of the sample data is Chinese on purpose: search has to handle both languag
 """
 import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, tempfile, time, unittest, zipfile
 
+os.environ["BACKTRACE_LANG"] = "en"  # the same result on a Mac set to Chinese
 BIN = os.environ.get("BACKTRACE_BIN", os.path.expanduser("~/Applications/Backtrace.app/Contents/MacOS/backtrace"))
 NOW = time.time()
 iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
@@ -97,9 +98,9 @@ class Backtrace(unittest.TestCase):
             for d in ("-p", "-skip-me"):
                 (h / ".claude/projects" / d).mkdir(parents=True)
             new = h / "new/plan.pdf"; new.parent.mkdir(); new.write_text("x"); (h / "Done").mkdir(); (h / "Done/final.pdf").write_text("x")
-            (h / ".claude/projects/-p" / f"{A}.jsonl").write_text(self.msg(A, "1", "assistant", NOW, [{"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": "/old/plan.pdf"}}, {"type": "text", "text": "wombat plan"}]) + "\n")
+            (h / ".claude/projects/-p" / f"{A}.jsonl").write_text(self.msg(A, "1", "assistant", NOW, [{"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": "/older/plan.pdf"}}, {"type": "text", "text": "wombat plan"}]) + "\n")
             (h / ".claude/projects/-skip-me" / f"{B}.jsonl").write_text(self.msg(B, "1", "user", NOW, "wombat secret") + "\n")
-            (s / "config.json").write_text(json.dumps({"deliveryFolder": "~/Done", "movedFolders": {"/old/": "~/new/"}, "ignoreFoldersContaining": ["-skip-"]}))
+            (s / "config.json").write_text(json.dumps({"deliveryFolder": "~/Done", "movedFolders": {"~/mid/": "~/new/", "/older/": "/old/", "/old/": "~/mid/"}, "ignoreFoldersContaining": ["-skip-"]}))
             run = lambda *a: subprocess.run([BIN, *a], env={**os.environ, "BACKTRACE_HOME": tmp}, capture_output=True, text=True, timeout=60).stdout
             out = run("wombat"); self.assertIn(A, out); self.assertNotIn(B, out)
             out = run("--artifacts"); self.assertIn(str(new), out); self.assertIn("final.pdf", out)
@@ -267,6 +268,142 @@ class Backtrace(unittest.TestCase):
         (h / "new").rename(h / "newer"); soon("wombat", ["newer/inner/wombat.txt"])
         (h / "newer/inner/wombat.txt").rename(h / "wombat2.txt"); soon("wombat", ["wombat2.txt"])
         (h / "wombat2.txt").unlink(); soon("wombat", []); shutil.rmtree(h / "newer"); soon("inner", [])
+    def test_conversations_open_in_their_app(self):
+        out = dict(l.split(": ", 1) for l in self.run_("--tabtest").splitlines())
+        for sid, link in ((B, "claude://resume?session=" + B), (X, "codex://threads/" + X), ("ses_1", "opencode://session?id=ses_1"), ("h1", "terminal")):
+            sid = sid if "app " + sid in out else F  # a fork stands in for the original
+            self.assertEqual(out["app " + sid], link.replace(B, sid)); self.assertEqual(out["no-app " + sid], "terminal")
+        self.assertEqual(out["forced"], "terminal"); (self.home / "Library/Application Support/Backtrace/tabs.json").unlink()
+    def test_tabs_can_be_dragged(self):
+        h, run, put = self.fresh(); got = lambda: dict(l.split(": ", 1) for l in run("--tabtest").splitlines())
+        out = got(); self.assertEqual(out["start"], "All, AI Artifacts, Conversations, Running, Files")
+        self.assertEqual(out["click"], "Conversations | " + out["start"], "a click selects and moves nothing")
+        self.assertEqual(out["drag"], "Conversations | All, Files, AI Artifacts, Conversations, Running", "a drag moves and selects nothing")
+        self.assertEqual(out["far"], "Files, AI Artifacts, Conversations, Running, All"); self.assertEqual((out["click-after"], out["next"], out["window-still"]), ("Files", "AI Artifacts", "true"))
+        self.assertEqual(got()["start"], out["far"], "remembered")
+        self.assertEqual(out["opens"], "All | true")
+        s = h / "Library/Application Support/Backtrace/start-tab"; s.write_text("AI Artifacts\n"); self.assertEqual(got()["opens"], "AI Artifacts | true")
+        s.write_text("Gone"); self.assertEqual(got()["opens"], "All | true")
+        f = h / "Library/Application Support/Backtrace/tabs.json"; f.write_text('["Files", "Gone", "Files"]')
+        self.assertEqual(got()["start"], "Files, All, AI Artifacts, Conversations, Running")
+        f.write_text('["Files"]'); (h / "quokka.txt").write_text("x")
+        for i in range(5): put("%08d-0000-4000-8000-00000000000b" % i, ("user", f"quokka talk {i}", 1))
+        run("--index"); self.assertIn("Conversations · ⌘4 for all", run("--snapshot", str(h / "s.png"), "light", "All", "quokka"))
+    def test_names_that_are_not_quite_right(self):
+        h, run, put = self.fresh(); w = h / "研究"; w.mkdir(); (w / "projects").mkdir()
+        for n in ("澳大利亚锂电池回收.pdf", "澳洲金融求职.md", "公里数统计.md", "Quarterly budget review.xlsx", "backtrace-notes.md", "新年计划.md", "status.txt"): (w / n).write_text("x")
+        def find(q): return [l.replace(str(w) + "/", "") for l in run("--find", q).splitlines()]
+        for q, f in (("澳洲锂矿", "澳大利亚锂电池回收.pdf"), ("澳洲里电", "澳大利亚锂电池回收.pdf"), ("澳洲锂矿 pdf", "澳大利亚锂电池回收.pdf"), ("lithium australia", "澳大利亚锂电池回收.pdf"), ("quaterly bugdet", "Quarterly budget review.xlsx"),
+                     ("backtrase", "backtrace-notes.md"), ("budget report", "Quarterly budget review.xlsx"), ("projcets", "projects/"), ("我那个新年的计画", "新年计划.md")):
+            self.assertEqual(find(q)[:2], ["Similar names:", f], q)
+        self.assertNotIn("公里数统计.md", find("澳洲里电"), "one character that sounds the same is not enough")
+        self.assertEqual(find("新年计划"), ["新年计划.md"]); self.assertEqual(find("zorbulent"), ["Nothing found"])
+        run("--index"); shown = lambda *a: dict(l.split(": ", 1) for l in run("--snapshot", str(h / "s.png"), "light", *a).splitlines() if ": " in l)
+        self.assertTrue(shown("Files", "澳洲锂矿")["Similar names"].startswith(str(w / "澳大利亚锂电池回收.pdf")))
+        self.assertTrue(shown("All", "澳洲锂矿")["Files"].startswith(str(w / "澳大利亚锂电池回收.pdf")))
+        self.assertEqual(shown("Files", "zorbulent"), {})
+    def test_remove_from_list(self):
+        h, run, put = self.fresh(); w = h / "w"; w.mkdir(); f, g = w / "wombat.pdf", w / "quokka.pdf"; f.write_text("x"); g.write_text("x")
+        put(B, ("user", "numbat plan", 2)); self.wrote(put, A, f, g); run("--index")
+        out = dict(l.split(": ", 1) for l in run("--tabtest").splitlines())
+        self.assertIn("wombat.pdf", out["removed-file"] + "wombat.pdf"); self.assertEqual(sum(n in out["removed-file"] for n in ("wombat.pdf", "quokka.pdf")), 1, out["removed-file"]); self.assertEqual(out["undone"], "true")
+        self.assertEqual(out["removed-all"], "4 | "); self.assertIn(A, out["removed-talks"]); self.assertIn(B, out["removed-talks"]); self.assertTrue(out["removed-talks"].startswith("Removed ")); self.assertEqual(out["all-back"], "true")
+        d = sqlite3.connect(h / "Library/Application Support/Backtrace/index.sqlite"); d.execute("INSERT INTO removed VALUES('wombat.pdf',?)", (time.time(),)); d.commit()
+        shown = lambda *a: run("--snapshot", str(h / "s.png"), "light", *a)
+        self.assertNotIn("wombat.pdf", shown("All")); self.assertNotIn("wombat.pdf", shown("AI Artifacts")); self.assertIn("wombat.pdf", shown("All", "wombat"), "a search still finds it")
+        self.assertIn("wombat.pdf", run("--artifacts")); self.assertTrue(f.exists())
+        d.execute("INSERT OR REPLACE INTO opened VALUES(?,?,?,?)", (str(f), "wombat.pdf", "pdf", time.time() + 60)); d.commit(); d.close(); self.assertIn("wombat.pdf", shown("All"), "opened again, so it is back")
+    def test_folders(self):
+        h, run, put = self.fresh(); w = h / "w"; w.mkdir()
+        for d in ("行业研究", "wombat research", "Wombat.app", "untitled folder"): (w / d).mkdir()
+        for i in range(7): (w / f"wombat {i}").mkdir()
+        for f in ("行业研究/锂电池.pdf", "行业研究.md", "wombat.pdf", "锂.txt", "folder icon.png"): (w / f).write_text("x")
+        find = lambda q: [l.replace(str(w) + "/", "") for l in run("--find", q).splitlines()]
+        for q in ("行业研究/", "行业研究文件夹", "文件夹 行业研究", "行业研究 folder", "Folder 行业研究"): self.assertEqual(find(q), ["行业研究/"], q)
+        self.assertEqual(find("行业研究/锂")[0], "行业研究/锂电池.pdf"); self.assertEqual(find("行业研就文件夹")[:2], ["Similar names:", "行业研究/"])
+        r = find("wombat/"); self.assertEqual(len(r), 8, r); self.assertNotIn("Wombat.app/", r); self.assertIn("folder icon.png", find("folder icon")); self.assertIn("untitled folder/", find("untitled folder"))
+        run("--index"); shown = lambda *a: dict(l.split(": ", 1) for l in run("--snapshot", str(h / "s.png"), "light", *a).splitlines() if ": " in l)
+        o = shown("Files", "wombat"); self.assertEqual(list(o), ["Folders · 8 matches, end with / for all", "Files"]); self.assertIn("Wombat.app", o["Files"])
+        self.assertEqual(shown("Files", "wombat/")["Folders"].count(" | "), 7)
+    def test_drag_out(self):
+        h, run, put = self.fresh(); w = h / "w"; w.mkdir(); f = w / "wombat.pdf"; f.write_text("x"); (w / "dragme now").mkdir()
+        self.wrote(put, A, f); run("--index"); out = dict(l.split(": ", 1) for l in run("--tabtest").splitlines() if ": " in l)
+        self.assertTrue(out["drag-list-talk"].startswith("1 text # Handoff: "), out["drag-list-talk"])
+        self.assertEqual((out["drag-list-file"], out["drag-list-file-option"]), (f"1 file {f}", f"1 text {f}"))
+        self.assertEqual((out["drag-files-folder"], out["drag-files-folder-option"]), (f"1 text {w}/dragme now", f"1 file {w}/dragme now"))
+        self.assertEqual((out["held-list-talk"], out["held-list-file"], out["held-files-folder"]), ("Handoff brief, Handoff brief", "File, File path", "Folder path, Folder"))
+        for k in ("held-shows", "held-selected", "held-faint", "held-shrinks-once"): self.assertEqual(out[k], "true", k)
+        self.assertEqual((out["rows-right"], out["double-click"]), ("true 0", "true"), out.get("row-wrong"))
+        self.assertEqual((out["row-click"], out["drag-window"], out["window-still"]), ("true", "true", "true")); self.assertEqual(out["row-menu"], "Open, Show in Finder, Copy Path, -, Remove from List")
+    def test_particles_inside_words(self):
+        """请, 的 and 了 are left out of a search when they stand alone, never when they are part of a word."""
+        h, run, put = self.fresh()
+        for i, w in enumerate(("申请材料清单", "目的地列表", "邀请函模板", "了解情况", "把握机会")): put("%08d-0000-4000-8000-00000000000c" % i, ("user", w, 2))
+        put(A, ("user", "别的什么都没有", 2))
+        for i, q in enumerate(("申请", "目的", "邀请函", "了解", "把握")):
+            out = run(q); self.assertIn("%08d-0000-4000-8000-00000000000c" % i, out, q); self.assertNotIn(A, out, q)
+        self.assertIn("%08d-0000-4000-8000-00000000000c" % 0, run("请把我的申请材料找出来吧"))
+    def test_words_that_start_like_a_month(self):
+        h, run, put = self.fresh(); put(A, ("user", "marketing 12 slides, 5 junior roles", 2)); put(B, ("user", "something else", 2))
+        shown = lambda q: run("--snapshot", str(h / "s.png"), "light", "All", q)
+        for q in ("marketing 12", "5 junior"): self.assertIn("marketing 12", run(q), q); self.assertNotIn(B, run(q), q)
+        d = time.localtime(NOW - 2 * 86400); self.assertIn(B, run(time.strftime("%B ", d) + str(d.tm_mday)), "a real date still works")
+    def codex(self, h, name, sid, *said, start=0):
+        c = h / ".codex/sessions/2026"; c.mkdir(parents=True, exist_ok=True); p = c / name
+        p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in [{"type": "session_meta", "timestamp": iso(NOW - 900 + start), "payload": {"id": sid, "cwd": "/tmp"}},
+            *[{"type": "response_item", "timestamp": iso(NOW - 899 + start + i), "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": t}]}} for i, t in enumerate(said)]]) + "\n"); return p
+    @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
+    def test_codex_compressed_logs(self):
+        h, run, put = self.fresh(); pack = lambda p: subprocess.run(["zstd", "-q", "--rm", str(p)], check=True)
+        pack(self.codex(h, f"rollout-1-{X}.jsonl", X, "quokka ledger")); self.assertIn("codex resume " + X, run("quokka"), "was compressed before it was ever read")
+        p = self.codex(h, f"rollout-2-{Y}.jsonl", Y, "numbat ledger"); self.assertIn(Y, run("numbat")); pack(p)
+        out = run("--handoff", "numbat"); self.assertIn("codex resume " + Y, out, "compressed is not deleted"); self.assertEqual(out.count("] numbat ledger"), 1); self.assertIn("Added 0 messages", run("--index"))
+        (h / f".codex/sessions/2026/rollout-3-{Z}.jsonl.zst").write_bytes(b"not zstd"); self.assertIn(X, run("quokka"), "a damaged one is skipped")
+    def test_codex_log_in_parts(self):
+        h, run, put = self.fresh(); self.codex(h, f"rollout-1-{X}.jsonl", X, "quokka one"); self.codex(h, f"rollout-2-{X}_{Y}.jsonl", X, "quokka two", start=60)
+        out = run("--handoff", "quokka"); self.assertIn("quokka one", out); self.assertIn("quokka two", out, "both parts belong to one conversation"); self.assertIn("codex resume " + X, out)
+        (h / ".codex/session_index.jsonl").write_text(json.dumps({"id": X, "thread_name": "Renamed later"}) + "\n"); self.assertIn("Renamed later", run("quokka"))
+    def test_answered_in_a_fork(self):
+        h, run, put = self.fresh(); ask = ("assistant", [{"type": "text", "text": "Shall I push the wombat build?"}], 3)
+        put(A, ("user", "wombat build", 3), ask); self.assertIn("Shall I push", run("--waiting"))
+        rows = [self.msg(F, "0", "user", NOW - 3 * 86400, "wombat build"), self.msg(F, "1", "assistant", NOW - 3 * 86400 + 1, ask[1]), self.msg(F, "2", "user", NOW - 86400, "yes"), self.msg(F, "3", "assistant", NOW - 86400 + 5, [{"type": "text", "text": "Pushed."}])]
+        (h / ".claude/projects/-p" / f"{F}.jsonl").write_text("\n".join(rows) + "\n"); self.assertNotIn("Shall I push", run("--waiting"))
+    def test_list_changes_under_the_mouse_and_keyboard(self):
+        h, run, put = self.fresh()
+        for i in range(3): put("%08d-0000-4000-8000-00000000000d" % i, ("user", f"wombat {i}", i + 1))
+        run("--index"); out = dict(l.split(": ", 1) for l in run("--tabtest").splitlines() if ": " in l)
+        self.assertEqual(out["menu-row"], "true", "a right-click menu keeps its row")
+        self.assertEqual((out["composing"], out["composed"]), ("ni hao | true | ''", "你好 | 你好"), "pinyin is not cut short")
+    def test_language(self):
+        h, run, put = self.fresh(); s = h / "Library/Application Support/Backtrace"; f = h / "wombat.pdf"; f.write_text("x"); (h / "wombat box").mkdir()
+        self.wrote(put, A, f); run("--index")
+        def groups(lang, *a):
+            os.environ["BACKTRACE_LANG"] = lang
+            try: return [l.split(": ")[0] for l in run("--snapshot", str(h / "s.png"), "light", *a).splitlines() if ": " in l]
+            finally: os.environ["BACKTRACE_LANG"] = "en"
+        for lang, want in (("en-US", ["Folders", "Files"]), ("zh-Hans-CN", ["文件夹", "文件"]), ("zh-Hant-TW", ["文件夾", "文件"]), ("fr-FR", ["Folders", "Files"])): self.assertEqual(groups(lang, "Files", "wombat"), want, lang)
+        self.assertEqual(groups("zh-Hans", "All", "wombat").count("文件"), 1, "one list of files in Chinese too")
+        (s / "language").write_text("zh"); self.assertEqual(groups("en-US", "Files", "wombat"), ["文件夹", "文件"])
+        (s / "language").write_text("en"); self.assertEqual(groups("zh-Hans", "Files", "wombat"), ["Folders", "Files"])
+        (s / "language").write_text("zh"); self.assertIn("2 days ago", run("--artifacts"), "agents read the command line, so it stays in English")
+    def test_own_shortcut(self):
+        h, run, put = self.fresh(); out = dict(l.split(": ", 1) for l in run("--tabtest").splitlines())
+        self.assertEqual(out["bare"], "Add ⌘, ⌥ or ⌃, or ⇧G could no longer be typed | none"); self.assertEqual(out["cmd-only"], "Apps use ⌘C themselves. Add ⌥, ⌃ or ⇧ | none")
+        self.assertEqual(out["good"], "done | ⌃⌥⇧⌘F18 | true"); self.assertEqual(out["cancel"], "done | ⌃⌥⇧⌘F18 | true"); self.assertEqual(out["taken-by-macOS"], "macOS already uses ⌘Space")
+        self.assertEqual(out["shortcut-menu"], "Shortcut ⌥N, Shortcut ⌃⌥N, Shortcut ⌘⇧Space, ✓Shortcut ⌃⌥⇧⌘F18, Record Another Shortcut…")
+    def test_tabs_can_be_hidden(self):
+        h, run, put = self.fresh(); got = lambda: dict(l.split(": ", 1) for l in run("--tabtest").splitlines()); s = h / "Library/Application Support/Backtrace"
+        out = got()
+        self.assertEqual(out["menu"], "Hide “AI Artifacts”, -, ✓Files, ✓AI Artifacts, ✓Conversations, ✓Running, ✓All, -, Reset Tabs")
+        self.assertEqual(out["hide"], "Files | Files, Conversations, Running, All | 4", "the tab in use was hidden, so its neighbour takes over")
+        self.assertEqual(out["drag-hidden"], "Files | Conversations, Files, Running, All | 4 | Conversations, AI Artifacts, Files, Running, All", "a hidden tab keeps its place")
+        self.assertEqual(out["key-4"], "All"); self.assertEqual(out["last"], "All | All | 1 | false", "the last tab stays"); self.assertEqual(out["back"], "All | Files, All | 2")
+        (s / "tabs.json").unlink(); (s / "hidden-tabs.json").write_text('["All", "Conversations"]'); (h / "quokka.txt").write_text("x")
+        self.assertEqual(got()["opens"].split(" |")[0], "AI Artifacts", "All is hidden, so the first visible tab opens")
+        (s / "tabs.json").unlink(); (s / "hidden-tabs.json").write_text('["Conversations"]')
+        for i in range(5): put("%08d-0000-4000-8000-00000000000b" % i, ("user", f"quokka talk {i}", 1))
+        run("--index"); self.assertIn("Conversations: ", run("--snapshot", str(h / "s.png"), "light", "All", "quokka"), "no shortcut to a hidden tab")
+        (s / "hidden-tabs.json").write_text('["All", "AI Artifacts", "Conversations", "Running", "Files"]'); self.assertTrue(got()["start"])
     def test_files_in_window(self):
         h, run, put = self.fresh(); w = h / "w"; w.mkdir(); (w / "quokka.pdf").write_text("x"); (h / "quokka").mkdir(); (w / "old quokka.pdf").write_text("x")
         self.wrote(put, A, w / "quokka.pdf"); run("--index")
@@ -277,7 +414,7 @@ class Backtrace(unittest.TestCase):
         self.assertEqual(shown("Conversations", "quokka")["Conversations"].count(" | "), 4)
         (w / "notes.md").write_text("numbat census"); self.wrote(put, B, w / "notes.md"); run("--index"); (h / "numbat").mkdir()
         out = shown("All", "numbat"); self.assertEqual(out["Files"].split(" | ")[0], str(h / "numbat")); self.assertIn("notes.md (", out["Files"], "found by what is in it, in the same list")
-        out = shown("Files", "quokka"); self.assertEqual(list(out), ["Files"]); self.assertTrue(out["Files"].startswith(str(h / "quokka") + " | "))
+        out = shown("Files", "quokka"); self.assertEqual(list(out), ["Folders", "Files"]); self.assertEqual(out["Folders"], str(h / "quokka"))
         self.assertEqual(shown("Files"), {})
         self.assertNotIn(str(h / "quokka"), shown("All", "please do it").get("Files", ""))
     def test_nothing_found(self): self.assertIn("Nothing found", self.run_("qzxwvk"))

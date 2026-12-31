@@ -44,6 +44,11 @@ class Running(unittest.TestCase):
         self.assertEqual(out[0][1], "wombat menu (Working · 5 min)"); self.assertNotIn("wombat menu", out[1][1]); self.assertIn("wombat email", out[1][1])
         self.assertEqual(shown()[0][0], "Running")
 
+    def test_open_in_two_places(self):
+        self.claude(".claude", 1, "wombat menu", "idle"); d = self.home / ".claude/sessions"; o = json.loads((d / "1.json").read_text())
+        o.update(status="busy"); (d / "2.json").write_text(json.dumps(o)); o.update(sessionId=sid(7), name="numbat", status="idle", statusUpdatedAt=None, startedAt=None); (d / "3.json").write_text(json.dumps(o))
+        out = [l.split("\t")[::2] for l in self.run_("--running").splitlines()]; self.assertEqual(out, [["Working · 5 min", "wombat menu"], ["Idle", "numbat"]])
+
     def test_sessions_that_ended_are_not_running(self):
         gone = subprocess.Popen(["/usr/bin/true"]); gone.wait()
         self.claude(".claude", 1, "crashed", "busy", pid=gone.pid)
@@ -82,7 +87,7 @@ class Running(unittest.TestCase):
             f = open(base / "thread-writer-locks" / f"{sid(n)}.lock", "w")
             if lock: fcntl.flock(f, fcntl.LOCK_EX); self.addCleanup(f.close)
             else: f.close()
-        talk(1, "task_started", "task_complete", "task_started", big=True); talk(2, "task_started", "turn_aborted"); talk(3, "task_started", lock=False)
+        talk(4); talk(1, "task_started", "task_complete", "task_started", big=True); talk(2, "task_started", "turn_aborted"); talk(3, "task_started", lock=False)
         out = self.run_("--running").splitlines()
         self.assertEqual([l.split("\t")[:3] for l in out], [["Working · 9 min", "Codex", "thread 1"], ["Idle · 9 min", "Codex", "thread 2"]])
 

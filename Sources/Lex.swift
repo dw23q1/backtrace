@@ -124,7 +124,7 @@ enum Lex {
     private static let looseTags = try! NSRegularExpression(pattern: #"</?(pasted_content|hc|command-name)[^>]*>"#)
     private static let junkPrefixes = ["# AGENTS.md instructions", "<skill>", "Base directory for this skill", "You are a subagent",
         "[Request interrupted", "Tool loaded.", "This session is being continued", "Caveat:", "<environment_context", "<turn_aborted", "<ci-monitor-event", "<side-sessions-event",
-        "<bash-input>", "<bash-stdout>", "<artifact-view-context", "[IMPORTANT: ", "[ASYNC DELEGATION", "[Background process", "[INTERNAL NOTIFICATION", "[System: ", "[System note", "[CONTEXT COMPACTION", "[SILENT"]
+        "<bash-input>", "<bash-stdout>", "<artifact-view-context", "[IMPORTANT: ", "[ASYNC DELEGATION", "[Background process", "[INTERNAL NOTIFICATION", "[System: ", "[System note", "[CONTEXT COMPACTION", "[SILENT", "Side conversation boundary."]
     private static let comments = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#)
     private static let skillAsk = "The user has provided the following instruction alongside the skill invocation:"
     /// Codex automations report inside a <heartbeat> block. Only the message is worth keeping, and only if it was meant to be seen.

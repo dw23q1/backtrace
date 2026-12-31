@@ -78,7 +78,7 @@ final class Ingest {
         // Saved output of an agent's own tools, listed by earlier versions
         db.run("DELETE FROM used WHERE file IN(SELECT id FROM file WHERE path LIKE '%/tool-results/%')")
         db.run("DELETE FROM file WHERE path LIKE '%/tool-results/%'")
-        guard db.one("PRAGMA user_version") < 2 else { return }
+        guard db.one("PRAGMA user_version") < 3 else { return }
         var bad: [Int] = [], changed: [(Int, String)] = [], touched = Set<Int>()
         db.run("SELECT id,sess,text FROM doc") { r in
             let c = Lex.clean(r.str(2))
@@ -91,7 +91,7 @@ final class Ingest {
             drop(id); add(row.0, row.1, row.2, t, uid: row.3); touched.insert(row.0)
         }
         for s in touched { db.run("UPDATE sess SET updated=coalesce((SELECT max(ts) FROM doc WHERE sess=sess.id),0), root='' WHERE id=?", [s]) }
-        db.exec("PRAGMA user_version=2")
+        db.exec("PRAGMA user_version=3")
         added += bad.count
     }
 
@@ -187,15 +187,27 @@ final class Ingest {
     }
 
     // MARK: Claude Code
+    /// Codex compresses older logs. macOS cannot read that format itself, so this needs the zstd tool.
+    static let zstd = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"].first { FileManager.default.isExecutableFile(atPath: $0) }
     private func lines(_ path: String, _ each: ([String: Any], String) -> Void) {
         guard let at = try? fm.attributesOfItem(atPath: path), let size = (at[.size] as? NSNumber)?.doubleValue else { return }
         var pos = 0.0, old = -1.0
         db.run("SELECT pos,size FROM mark WHERE src=?", [path]) { pos = $0.dbl(0); old = $0.dbl(1) }
         if size == old { return }
-        if size < pos { pos = 0 }
-        guard let fh = FileHandle(forReadingAtPath: path) else { return }
+        let packed = path.hasSuffix(".zst"), unpack = Process(), fh: FileHandle
+        if packed {
+            guard let tool = Ingest.zstd else { return }
+            let out = Pipe()
+            unpack.executableURL = URL(fileURLWithPath: tool); unpack.arguments = ["-dcq", "--", path]
+            unpack.standardInput = FileHandle.nullDevice; unpack.standardOutput = out; unpack.standardError = FileHandle.nullDevice
+            guard (try? unpack.run()) != nil else { return }
+            fh = out.fileHandleForReading; pos = 0
+        } else {
+            guard let f = FileHandle(forReadingAtPath: path) else { return }
+            fh = f; if size < pos { pos = 0 }
+            try? fh.seek(toOffset: UInt64(pos))
+        }
         defer { try? fh.close() }
-        try? fh.seek(toOffset: UInt64(pos))
         var buf = Data()
         while let chunk = try? fh.read(upToCount: 4 << 20), !chunk.isEmpty {
             buf.append(chunk)
@@ -211,6 +223,7 @@ final class Ingest {
             pos += Double(start - buf.startIndex)
             buf = Data(buf[start...])
         }
+        if packed { unpack.waitUntilExit(); if unpack.terminationStatus != 0 { return } } // try again next time
         db.run("INSERT OR REPLACE INTO mark VALUES(?,?,?)", [path, pos, size])
     }
 
@@ -283,8 +296,11 @@ final class Ingest {
         if let t = try? String(contentsOfFile: Paths.home + "/.codex/session_index.jsonl", encoding: .utf8) {
             for l in t.split(separator: "\n") { if let o = json(String(l)), let i = o["id"] as? String { titles[i] = o["thread_name"] as? String } }
         }
-        for r in roots { for case let f as String in fm.enumerator(atPath: base + "/" + r) ?? .init() where f.hasSuffix(".jsonl") {
-            let sid = String((f as NSString).lastPathComponent.dropLast(6).suffix(36)); ids.insert(sid)
+        for r in roots { for case let f as String in fm.enumerator(atPath: base + "/" + r) ?? .init() {
+            let name = (f as NSString).lastPathComponent
+            guard let end = name.range(of: ".jsonl"), ["", ".zst"].contains(name[end.upperBound...]) else { continue }
+            // A long conversation is stored in parts: rollout-<time>-<conversation>_<part>.jsonl
+            let stem = name[..<end.lowerBound], sid = String((stem.split(separator: "_").first ?? stem).suffix(36)), part = String(stem.suffix(stem.contains("_") ? 73 : 36)); ids.insert(sid)
             var s = 0, cwd = ""
             lines(base + "/" + r + "/" + f) { o, off in
                 let p = o["payload"] as? [String: Any] ?? [:], ts = Ingest.time(o["timestamp"])
@@ -299,7 +315,7 @@ final class Ingest {
                     guard let role = p["role"] as? String, role == "user" || role == "assistant" else { return }
                     for (i, b) in ((p["content"] as? [[String: Any]]) ?? []).enumerated() {
                         guard let t = b["text"] as? String else { continue }
-                        self.add(s, role, ts, t, uid: "x:\(sid):\(off)#\(i)")
+                        self.add(s, role, ts, t, uid: "x:\(part):\(off)#\(i)")
                         if role == "assistant" { self.mentions(t, s, ts, cwd: cwd, made: false) }
                     }
                 case "custom_tool_call", "function_call", "local_shell_call":
@@ -308,6 +324,8 @@ final class Ingest {
                 }
             }
         } }
+        // One can be renamed without anything being said in it
+        for (i, t) in titles where ids.contains(i) && !t.isEmpty { let t = Lex.redact(t); db.run("UPDATE sess SET title=? WHERE agent='codex' AND sid=? AND title<>?", [t, i, t]) }
     }
 
     // MARK: OpenCode
@@ -435,7 +453,8 @@ enum Files {
         let fm = FileManager.default
         var c = [p]
         var q = p
-        for (old, new) in Config.moved where q.hasPrefix(old) { q = new + q.dropFirst(old.count) }
+        // One move can lead to the next, in any order. The most specific one goes first, and a loop in the settings must not hang.
+        for _ in 0..<4 { guard let (old, new) = Config.moved.first(where: { q.hasPrefix($0.0) }) else { break }; q = new + q.dropFirst(old.count); if fm.fileExists(atPath: q) { break } }
         c.append(q)
         for old in [Paths.icloud, Paths.home + "/Documents"] where q.hasPrefix(old + "/") {
             let tail = q.dropFirst(old.count)

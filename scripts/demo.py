@@ -19,7 +19,13 @@ def page(title, sub, colour, *cards):
 def build(h):
     work = h / "Projects"
     files = {
-        "kyoto/kyoto-trip-plan.html": page("Five days in Kyoto", "Trains, temples and where to eat", "#b3432b", ("Day 1", "Fushimi Inari before 8 am"), ("Day 2", "Arashiyama by train"), ("Day 3", "Nishiki Market"), ("Day 4", "Day trip to Uji"), ("Day 5", "Philosopher’s Path"), ("Budget", "$1,240 for two")),
+        "coffee-order/coffee-order.html": page(
+            "Coffee order", "Harbour Street Café · Autumn drinks", "#2e6b4f",
+            ("Honey latte · $5", "Espresso, milk and a little wildflower honey"),
+            ("Iced matcha · $6", "Whisked matcha over cold milk"),
+            ("Your order", "Choose a drink to start · Total $0"),
+        ),
+        "coffee-order/prices.csv": "Item,Price\nHoney latte,5\nIced matcha,6\n",
         "rent/rental-comparison.html": page("Which flat?", "Six listings, one table", "#1f5fbf", ("Newtown", "$720 a week, 12 min walk"), ("Marrickville", "$640 a week, 25 min bus"), ("Ashfield", "$590 a week, 18 min train")),
         "rent/moving-costs.csv": "Item,Cost\nBond,2560\nVan hire,180\nCleaning,240\nInternet setup,99\n",
         "cafe/menu-board.html": page("Autumn menu", "Harbour Street Café", "#2e6b4f", ("Pumpkin toast", "$16"), ("Miso eggs", "$19"), ("Chai", "$6")),
@@ -36,10 +42,11 @@ def build(h):
             rows.append({"type": role, "uuid": str(i), "cwd": str(work / cwd), "timestamp": iso(start + i * 60), "message": {"content": content}})
         (d / f"{sid}.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
 
-    claude("11111111-0000-4000-8000-000000000001", "Plan five days in Kyoto", "kyoto", NOW - 7 * DAY,
-           ("user", "Plan five days in Kyoto for two people. We like food markets and quiet temples. Make it one web page I can open on my phone."),
-           ("assistant", "The plan is ready. Fushimi Inari is on day one before 8 am, because it fills up by nine. Total for two is **$1,240** without flights.", "kyoto/kyoto-trip-plan.html"),
-           ("user", "Swap the Nara day for Uji, we have been to Nara."), ("assistant", "Done. Day four is now Uji, 17 minutes by train.", "kyoto/kyoto-trip-plan.html"))
+    claude("11111111-0000-4000-8000-000000000001", "Design coffee order page", "coffee-order", NOW - 7 * DAY,
+           ("user", "Design a café coffee order page. Put the drinks on the left and the order summary on the right."),
+           ("user", "Use a warm autumn palette and keep the prices in a separate file."),
+           ("assistant", "The autumn coffee order page is ready, with drinks on the left and an order summary on the right. The menu prices are in a separate CSV. The cart still needs item quantities, a running total and a local order confirmation.",
+            "coffee-order/coffee-order.html", "coffee-order/prices.csv"))
     claude("11111111-0000-4000-8000-000000000002", "Autumn menu for the café", "cafe", NOW - 3600,
            ("user", "Turn the autumn menu into a board we can show on the TV."),
            ("assistant", "The board is ready, with prices large enough to read from the door.", "cafe/menu-board.html"),
@@ -69,7 +76,7 @@ def build(h):
     d.execute("INSERT INTO messages VALUES(2,'h1','assistant','The bond of $2,560 is due when you sign the lease.',NULL,?)", (NOW - 3 * DAY + 60,)); d.commit(); d.close()
 
 
-SHOTS = [("home", "light", "All"), ("home-dark", "dark", "All"), ("artifacts", "light", "AI Artifacts"), ("search", "light", "All", "that Kyoto web page from last week")]
+SHOTS = [("home", "light", "All"), ("home-dark", "dark", "All"), ("artifacts", "light", "AI Artifacts"), ("search", "light", "All", "that coffee order web page from last week")]
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         build(pathlib.Path(tmp)); env = {**os.environ, "BACKTRACE_HOME": tmp}; DOCS.mkdir(exist_ok=True)

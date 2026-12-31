@@ -12,9 +12,17 @@ func find(_ q: String) -> Int32 {
         return r.total
     }
     if q.isEmpty { print("Usage: backtrace --find <part of a name>"); return 2 }
-    if q != "-" { d.start(); if answer(q) > 0 { return 0 }; print("Nothing found"); return 1 }
+    if q != "-" {
+        d.start(); let r = d.find(q, limit: 40); var seen = Set(r.found.map { $0.path }), any = !r.found.isEmpty
+        func list(_ l: [Made], _ title: String) { let l = l.filter { seen.insert($0.path).inserted }; if !l.isEmpty { any = true; print(title); l.forEach { print($0.path + ($0.isDir ? "/" : "")) } } }
+        for m in r.found { print(m.path + (m.isDir ? "/" : "")) }
+        if r.total < 10 { list(d.similar(q, limit: 20, except: seen), "Similar names:"); list(Contents.find(q, limit: 20), "Mentioned inside:") }
+        if !any { print("Nothing found") }
+        return any ? 0 : 1
+    }
     queue.sync { let t = Date(); d.start(on: queue); print("\(d.count) names in \(Int(Date().timeIntervalSince(t) * 1000)) ms") }
-    while let l = readLine() { queue.sync { let t = Date(), n = answer(l); print("= \(n) in \(String(format: "%.1f", Date().timeIntervalSince(t) * 1000)) ms") } }
+    while let l = readLine() { if l.hasPrefix("~") { queue.sync { let t = Date(), n = d.similar(String(l.dropFirst()), limit: 20, except: []); n.forEach { print($0.path) }; print("= \(n.count) in \(String(format: "%.1f", Date().timeIntervalSince(t) * 1000)) ms") }; continue }
+        queue.sync { let t = Date(), n = answer(l); print("= \(n) in \(String(format: "%.1f", Date().timeIntervalSince(t) * 1000)) ms") } }
     return 0
 }
 
@@ -55,5 +63,5 @@ func cli(_ a: [String]) -> Int32 {
     return 0
 }
 
-if let f = args.first, !["--show", "--snapshot", "--selftest"].contains(f) { exit(cli(args)) }
+if let f = args.first, !["--show", "--snapshot", "--selftest", "--tabtest"].contains(f) { Lang.now = "en"; exit(cli(args)) }
 MainActor.assumeIsolated { runApp(args) }
