@@ -38,7 +38,15 @@ The screenshots use a fictional café and a local demo project. [Watch the Engli
 
 ## Install
 
-You need macOS 14 or later. The commands below require [Homebrew](https://brew.sh/) and build Backtrace locally with Apple’s Command Line Tools.
+Backtrace requires macOS 14 or later.
+
+**[Download Backtrace 2.7 for macOS (.dmg)](https://github.com/dw23q1/backtrace/releases/download/v2.7/Backtrace-2.7.dmg)**
+
+The disk image includes a prebuilt app for Apple silicon and Intel. Open the DMG, drag Backtrace into Applications, then open Backtrace from Applications. The app has no Apple notarization ticket, so macOS may require first-launch approval. [Apple’s instructions for opening an unnotarized app](https://support.apple.com/en-us/102445).
+
+### Homebrew
+
+The commands below require [Homebrew](https://brew.sh/) and build Backtrace locally with Apple’s Command Line Tools.
 
 ```bash
 brew install dw23q1/tap/backtrace
@@ -47,7 +55,7 @@ backtrace
 
 The second command opens Backtrace. After that, press ⌥N in any app. If you already installed Backtrace with Homebrew, run `brew update && brew upgrade dw23q1/tap/backtrace` to get the latest version.
 
-<details><summary>Without Homebrew</summary>
+<details><summary>Build from source</summary>
 
 You need Apple’s command line tools (`xcode-select --install`). Xcode is not required.
 
