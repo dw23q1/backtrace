@@ -9,11 +9,14 @@ nonisolated(unsafe) var launch: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
 
 enum Item: Identifiable {
-    case made(Made), talk(Talk), opened(Made) // a file can be under Recent and Artifacts at once, so the two need separate ids
-    var id: String { switch self { case .made(let m): return "f" + m.path; case .opened(let m): return "o" + m.path; case .talk(let t): return "t\(t.id)" } }
+    case made(Made), talk(Talk), opened(Made), found(Made) // a file can be in several groups at once, so each needs its own ids
+    var id: String { switch self { case .made(let m): return "f" + m.path; case .opened(let m): return "o" + m.path; case .found(let m): return "d" + m.path; case .talk(let t): return "t\(t.id)" } }
 }
 
-enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations", running = "Running"; var id: String { rawValue } }
+enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations", running = "Running", files = "Files"; var id: String { rawValue } }
+
+/// The number of the newest search, readable from any queue.
+final class Turn: @unchecked Sendable { private let l = NSLock(); private var n = 0; var v: Int { get { l.lock(); defer { l.unlock() }; return n } set { l.lock(); n = newValue; l.unlock() } } }
 
 @MainActor final class Model: ObservableObject {
     @Published var text = "" { didSet { if text != oldValue { if text.isEmpty { quietUntil = Date().addingTimeInterval(1) }; ask() } } }
@@ -26,11 +29,13 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
     @Published var chips: [String] = []
     @Published var toast = ""
     @Published var busy = false
+    @Published var names = 0 // how many files and folders the Files view knows
+    @Published private var origin: Made?
     var hide: () -> Void = {}, settings: () -> Void = {}
     var items: [Item] { groups.flatMap { $0.1 } }
     var current: Item? { items.indices.contains(sel) ? items[sel] : nil }
 
-    var file: Made? { switch current { case .made(let m), .opened(let m): return m; default: return nil } }
+    var file: Made? { switch current { case .made(let m), .opened(let m): return m; case .found(let m): return origin?.path == m.path ? origin : m; default: return nil } }
 
     var isWaiting: Bool { if text.isEmpty, case .talk(let t) = current { return !t.need.isEmpty && !t.dismissed }; return false }
     var isDismissed: Bool { if text.isEmpty, case .talk(let t) = current { return t.dismissed }; return false }
@@ -39,11 +44,48 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
     private let q = DispatchQueue(label: "backtrace.engine", qos: .userInitiated)
     private nonisolated(unsafe) var engine: (DB, Search, Ingest)?
     private var turn = 0
+    private nonisolated let latest = Turn()
     private var ready = false
     func start() {
         ask()
-        DispatchQueue.global(qos: .userInitiated).async { Ingest.preflight(); DispatchQueue.main.async { self.ready = true; self.refresh() } }
+        DispatchQueue.global(qos: .userInitiated).async { Ingest.preflight(); DispatchQueue.main.async { self.ready = true; self.refresh(); self.readNames() } }
     }
+    /// File names have their own queue, so finding one never waits for a conversation search or an update.
+    private let dq = DispatchQueue(label: "backtrace.disk", qos: .userInitiated)
+    private nonisolated let disk = Disk()
+    func readNames() {
+        let disk = disk
+        dq.async { [self] in
+            disk.changed = { let n = disk.count; DispatchQueue.main.async { self.names = n; if self.scope == .files, !self.text.isEmpty { self.ask(keep: true) } } }
+            disk.start(on: dq)
+            let n = disk.count; DispatchQueue.main.async { self.names = n; if !self.text.isEmpty { self.ask(keep: true) } }
+        }
+    }
+    private var found: (turn: Int, items: [Made], total: Int, strong: Bool) = (0, [], 0, false)
+    private var rest: (turn: Int, groups: [(String, [Item])], typed: Bool) = (0, [], false)
+    /// Shows a likely file straight away, and the slower conversation search when it is done.
+    private func show(_ my: Int, held: String?) {
+        guard my == turn else { return }
+        let both = found.turn == my && rest.turn == my
+        if scope == .files { if found.turn != my { return } }
+        else if !both && !(found.turn == my && found.strong) { return }
+        let keep = held ?? (sel > 0 ? shownFor == my ? current?.id : nil : nil)
+        var f = found.items, g = scope != .files && (rest.turn == my || rest.typed) ? rest.groups : [] // the last results stay until new ones arrive, but the first view does not
+        if scope == .all, found.strong { // one row per file
+            let have = Set(f.map { $0.path })
+            g = g.map { n, l in (n, l.filter { if case .made(let m) = $0 { return !have.contains(m.path) }; return true }) }.filter { !$0.1.isEmpty }
+        } else if scope == .all {
+            let have = Set(g.flatMap { $0.1 }.compactMap { i -> String? in if case .made(let m) = i { return m.path }; return nil })
+            f.removeAll { have.contains($0.path) }
+        }
+        if !f.isEmpty {
+            let title = found.total > f.count ? "Files · \(found.total.formatted()) matches" : "Files"
+            g.insert((title, f.map { .found($0) }), at: found.strong ? 0 : g.count)
+        }
+        groups = g; shownFor = my
+        sel = keep.flatMap { h in items.firstIndex { $0.id == h } } ?? 0
+    }
+    private var shownFor = 0
 
     private nonisolated func work(_ f: @escaping (Search, Ingest) -> Void) {
         q.async { [self] in
@@ -64,8 +106,21 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
     }
     private let reading = DispatchQueue(label: "backtrace.reading", qos: .utility)
     func ask(keep: Bool = false) {
-        turn += 1
+        turn += 1; latest.v = turn
         let my = turn, raw = text.trimmingCharacters(in: .whitespacesAndNewlines), held = keep ? current?.id : nil, scope = scope, kind = kind
+        if (scope == .files || scope == .all) && !raw.isEmpty {
+            let disk = disk, limit = scope == .files ? 200 : 5
+            if scope == .files { chips = [] }
+            dq.async {
+                guard my == self.latest.v else { return } // more has been typed since
+                let r = disk.find(raw, limit: limit)
+                DispatchQueue.main.async { if my == self.turn { self.found = (my, r.found, r.total, r.strong); self.show(my, held: held) } }
+            }
+            if scope == .files { return }
+        } else {
+            found = (my, [], 0, false)
+            if scope == .files { groups = []; chips = []; sel = 0; return }
+        }
         work { s, _ in
             var g: [(String, [Item])] = [], chips: [String] = []
             if scope == .running { g = Model.byAccount(s.running(), raw) }
@@ -99,8 +154,8 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
             }
             DispatchQueue.main.async {
                 guard my == self.turn else { return }
-                self.groups = g; self.chips = chips
-                self.sel = held.flatMap { h in self.items.firstIndex { $0.id == h } } ?? 0
+                self.rest = (my, g, !raw.isEmpty && scope == .all); self.chips = chips
+                self.show(my, held: held)
             }
         }
     }
@@ -135,22 +190,23 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
         }
     }
     private func preview() {
-        guard let c = current else { lines = []; outputs = []; return }
+        guard let c = current else { lines = []; outputs = []; origin = nil; return }
         let id = c.id
         work { s, _ in
-            var l: [Line] = [], o: [String] = []
+            var l: [Line] = [], o: [String] = [], from: Made?
             switch c {
             case .talk(let t): l = s.around(t); o = s.files(t.id, limit: 4)
             case .made(let m), .opened(let m): if let a = s.ask(m) { l = [a] }
+            case .found(let m): from = s.origin(m); if from!.sess != 0, let a = s.ask(from!) { l = [a] }
             }
-            DispatchQueue.main.async { if self.current?.id == id { self.lines = l; self.outputs = o } }
+            DispatchQueue.main.async { if self.current?.id == id { self.lines = l; self.outputs = o; self.origin = from } }
         }
     }
     func move(_ d: Int) { let n = items.count; if n > 0 { sel = min(max(sel + d, 0), n - 1) } }
 
     func open() {
         switch current {
-        case .made(let m), .opened(let m): openFile(m.path)
+        case .made(let m), .opened(let m), .found(let m): openFile(m.path)
         case .talk(let t): resume(t)
         case nil: break
         }
@@ -183,7 +239,7 @@ enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "
             var out = "", say = ""
             switch c {
             case .talk(let t): out = s.handoff(t); say = "Handoff copied"
-            case .made(let m), .opened(let m): out = m.path; say = m.isWeb ? "Link copied" : "Path copied"
+            case .made(let m), .opened(let m), .found(let m): out = m.path; say = m.isWeb ? "Link copied" : "Path copied"
             }
             DispatchQueue.main.async {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(out, forType: .string)
@@ -235,7 +291,7 @@ struct Field: NSViewRepresentable {
         let f = NSTextField()
         f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none
         f.font = .systemFont(ofSize: 24, weight: .regular)
-        f.placeholderString = "Search conversations and artifacts"
+        f.placeholderString = "Search conversations, artifacts and files"
         f.setAccessibilityLabel("Search your work with AI agents")
         f.delegate = context.coordinator
         return f
@@ -301,6 +357,8 @@ struct Root: View {
     @ViewBuilder var empty: some View {
         Group {
             if m.busy { VStack(spacing: 12) { ProgressView(); Text("Building the index…").foregroundStyle(.secondary) } }
+            else if m.scope == .files, m.names == 0 { VStack(spacing: 12) { ProgressView(); Text("Reading file names…").foregroundStyle(.secondary) } }
+            else if m.scope == .files, m.text.isEmpty { ContentUnavailableView("Type part of a name", systemImage: "folder", description: Text("\(m.names.formatted()) files and folders on this Mac.")) }
             else if m.text.isEmpty { ContentUnavailableView(m.scope == .artifacts ? "No artifacts of this type" : m.scope == .running ? "Nothing is running" : "Nothing here yet", systemImage: m.scope == .running ? "moon.zzz" : "tray") }
             else { ContentUnavailableView("No results for “\(m.text)”", systemImage: "magnifyingglass", description: Text("Try another detail you remember, such as a name, a day or a file type.")) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -336,7 +394,8 @@ struct Root: View {
             case .talk:
                 if m.isWaiting { Key("Dismiss", "⌘⌫", m.dismiss) } else if m.isDismissed { Key("Restore", "⌘D", m.toggleDismiss) }
                 Key("Copy Handoff", "⌘C", m.copy); Key("Resume", "↩", m.open)
-            case .made(let f), .opened(let f):
+            case .made, .opened, .found:
+                let f = m.file!
                 if f.sess != 0 { Key("Source", "⌘↩", m.source) }
                 if !f.isWeb { Key("Show in Finder", "⌘R", m.reveal) }
                 Key(f.isWeb ? "Copy Link" : "Copy Path", "⌘C", m.copy); Key("Open", "↩", m.open)
@@ -385,6 +444,9 @@ struct Row: View {
                 case .made(let m), .opened(let m):
                     Text(m.name).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
                     line("\(m.whenText) · \(m.talk.isEmpty ? "Local file" : m.talk)")
+                case .found(let m):
+                    Text(m.name).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                    line(place(m.path)).truncationMode(.middle)
                 case .talk(let t):
                     HStack(spacing: 6) {
                         Text(t.title).font(.body.weight(.medium)).lineLimit(1); Spacer(minLength: 0)
@@ -407,7 +469,7 @@ struct Row: View {
     func line(_ s: String) -> some View { Text(s).font(.subheadline).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).lineLimit(1) }
     @ViewBuilder var icon: some View {
         switch it {
-        case .made(let m), .opened(let m):
+        case .made(let m), .opened(let m), .found(let m):
             if m.isWeb { Tile(symbol: "globe", color: .blue) } else { Image(nsImage: NSWorkspace.shared.icon(forFile: m.path)).resizable() }
         case .talk(let t): AgentIcon(agent: t.agent)
         }
@@ -460,6 +522,8 @@ struct AgentIcon: View {
     }
 }
 
+func changed(_ path: String) -> Double { var s = stat(); return lstat(path, &s) == 0 ? Double(s.st_mtimespec.tv_sec) : 0 }
+
 /// Quick Look thumbnail.
 struct Thumb: View {
     let path: String
@@ -487,7 +551,7 @@ struct Preview: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 switch m.current {
-                case .made(let f), .opened(let f): file(f)
+                case .made, .opened, .found: file(m.file!)
                 case .talk(let t): talk(t)
                 case nil: EmptyView()
                 }
@@ -513,7 +577,8 @@ struct Preview: View {
                 HStack(spacing: 7) { AgentIcon(agent: f.agent).frame(width: 18, height: 18); Text(f.talk.isEmpty ? label(f.agent) : f.talk).fontWeight(.medium).lineLimit(1); Spacer(); Text(stamp(l.ts)).foregroundStyle(.secondary) }.font(.callout)
                 Text(rich(l.text, 900)).lineSpacing(3).textSelection(.enabled)
             }
-        } else { Text("No conversation found for this file.").font(.callout).foregroundStyle(.secondary) }
+        } else if case .found = m.current { Text((f.isDir ? f.name.hasSuffix(".app") ? "App" : "Folder" : "File") + " · changed " + stamp(changed(f.path))).font(.callout).foregroundStyle(.secondary) }
+        else { Text("No conversation found for this file.").font(.callout).foregroundStyle(.secondary) }
     }
     @ViewBuilder func talk(_ t: Talk) -> some View {
         HStack(spacing: 12) {
@@ -638,6 +703,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
         case kVK_ANSI_2: m.scope = .artifacts
         case kVK_ANSI_3: m.scope = .talks
         case kVK_ANSI_4: m.scope = .running
+        case kVK_ANSI_5: m.scope = .files
         case kVK_ANSI_W: panel.orderOut(nil)
         case kVK_ANSI_Comma: settings()
         default: return false
@@ -673,16 +739,16 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     withExtendedLifetime(d) { app.run() }
 }
 
-/// For checks: renders the interface to an image. --snapshot out.png light|dark [All|Artifacts|Conversations|Running] [query]
+/// For checks: renders the interface to an image. --snapshot out.png light|dark [All|Artifacts|Conversations|Running|Files] [query]
 @MainActor func snapshot(_ out: String, _ rest: [String]) {
     let m = Model(), w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.borderless], backing: .buffered, defer: false)
     w.appearance = NSAppearance(named: rest[0] == "dark" ? .darkAqua : .aqua)
     let v = NSHostingView(rootView: Root(m: m, flat: true)); w.contentView = v
     var rest = rest
     if rest.count > 1, let s = Scope(rawValue: rest[1]) { m.scope = s; rest.remove(at: 1) }
-    m.text = rest.dropFirst().joined(separator: " "); m.ask()
+    m.readNames(); m.text = rest.dropFirst().joined(separator: " "); m.ask()
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
-    for g in m.groups { print("\(g.0): " + g.1.map { i in switch i { case .talk(let t): t.title + (t.live.map { " (\($0.text))" } ?? ""); case .made(let f), .opened(let f): f.name + " (\(f.whenText))" } }.joined(separator: " | ")) }
+    for g in m.groups { print("\(g.0): " + g.1.map { i in switch i { case .talk(let t): t.title + (t.live.map { " (\($0.text))" } ?? ""); case .found(let f): f.path; case .made(let f), .opened(let f): f.name + " (\(f.whenText))" } }.joined(separator: " | ")) }
     let r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
     v.cacheDisplay(in: v.bounds, to: r)
     try? r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out))

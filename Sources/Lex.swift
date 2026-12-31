@@ -5,18 +5,21 @@ enum Lex {
     // MARK: Per-character caches (traditional to simplified, pinyin)
     private static var simp: [Character: Character] = [:]
     private static var py: [Character: String] = [:]
+    private static let lock = NSLock() // searches, reading and the Files view run on separate queues
 
     static func isCJK(_ c: Character) -> Bool {
         guard let v = c.unicodeScalars.first?.value else { return false }
         return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
     }
     static func simplify(_ c: Character) -> Character {
+        lock.lock(); defer { lock.unlock() }
         if let s = simp[c] { return s }
         let r = String(c).applyingTransform(StringTransform("Hant-Hans"), reverse: false)?.first ?? c
         simp[c] = r
         return r
     }
     static func pinyin(_ c: Character) -> String {
+        lock.lock(); defer { lock.unlock() }
         if let s = py[c] { return s }
         let m = String(c).applyingTransform(.mandarinToLatin, reverse: false) ?? ""
         let r = (m.applyingTransform(.stripDiacritics, reverse: false) ?? m).lowercased().filter { $0.isLetter }

@@ -6,7 +6,7 @@ struct Talk { // one conversation
     var need = "", dismissed = false, docID = 0, quote = "", role = "", score = 0.0
 }
 struct Made { // one artifact
-    var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false, opened = 0.0, quote = "", part = 0
+    var path = "", name = "", ext = "", ts = 0.0, sess = 0, talk = "", agent = "", score = 0.0, named = false, opened = 0.0, quote = "", part = 0, isDir = false
     var when: Double { max(ts, opened) }
     var whenText: String { opened <= ts ? ago(ts) : "Opened " + (ago(opened).hasSuffix("day") ? ago(opened).lowercased() : ago(opened)) }
     var isWeb: Bool { path.hasPrefix("http") }
@@ -495,6 +495,12 @@ final class Search {
         if t != nil { tag(&t!) }
         if t?.title.isEmpty == true { t!.title = Lex.oneLine(firstAsk(id), 30) }
         return t
+    }
+    /// The conversation that made a file found by name, if there was one.
+    func origin(_ m: Made) -> Made {
+        var o = m
+        db.run("SELECT u.sess,u.ts,s.title,s.agent FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.path=? ORDER BY u.made DESC,u.ts LIMIT 1", [m.path]) { o.sess = $0.int(0); o.ts = $0.dbl(1); o.talk = $0.str(2); o.agent = $0.str(3) }
+        return o
     }
     /// What you asked for when this file was made.
     func ask(_ m: Made) -> Line? {

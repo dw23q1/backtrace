@@ -3,7 +3,23 @@ import AppKit
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn") && !$0.hasPrefix("-NS") }
 
+/// Files and folders by name. With "-", stays open and answers one search per line, the way the window does.
+func find(_ q: String) -> Int32 {
+    let queue = DispatchQueue(label: "backtrace.disk", qos: .userInitiated), d = Disk()
+    func answer(_ q: String) -> Int {
+        let r = d.find(q, limit: 40)
+        for m in r.found { print(m.path + (m.isDir ? "/" : "")) }
+        return r.total
+    }
+    if q.isEmpty { print("Usage: backtrace --find <part of a name>"); return 2 }
+    if q != "-" { d.start(); if answer(q) > 0 { return 0 }; print("Nothing found"); return 1 }
+    queue.sync { let t = Date(); d.start(on: queue); print("\(d.count) names in \(Int(Date().timeIntervalSince(t) * 1000)) ms") }
+    while let l = readLine() { queue.sync { let t = Date(), n = answer(l); print("= \(n) in \(String(format: "%.1f", Date().timeIntervalSince(t) * 1000)) ms") } }
+    return 0
+}
+
 func cli(_ a: [String]) -> Int32 {
+    if a[0] == "--find" { return find(a.dropFirst().joined(separator: " ")) }
     let db = openStore(), s = Search(db)
     if a[0] == "--index" {
         let t = Date(), i = Ingest(db); i.all(); i.bodies()
@@ -28,7 +44,7 @@ func cli(_ a: [String]) -> Int32 {
     }
     let handoff = a[0] == "--handoff"
     let q = a.dropFirst(a[0].hasPrefix("--") ? 1 : 0).joined(separator: " ")
-    if a[0].hasPrefix("--") && !handoff || q.isEmpty { print("Usage: backtrace <what you remember> | --handoff <what you remember> | --artifacts [what you remember] | --waiting | --running | --index"); return a[0] == "--help" ? 0 : 2 }
+    if a[0].hasPrefix("--") && !handoff || q.isEmpty { print("Usage: backtrace <what you remember> | --handoff <what you remember> | --artifacts [what you remember] | --find <part of a name> | --waiting | --running | --index"); return a[0] == "--help" ? 0 : 2 }
     let r = s.run(q)
     if handoff { guard let t = r.talks.first else { print("Nothing found"); return 1 }; print(s.handoff(t)); return 0 }
     if r.talks.isEmpty && r.made.isEmpty { print("Nothing found"); return 1 }

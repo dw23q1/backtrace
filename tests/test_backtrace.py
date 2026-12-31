@@ -236,6 +236,45 @@ class Backtrace(unittest.TestCase):
             for f in ("20261130_plan.md", "2026-11-30/audit.md"): self.assertIn(f, top, q)
         out = run("--artifacts", "11月30号 pdf"); self.assertIn("2026-11-30.pdf", out); self.assertNotIn("2026-11-03.pdf", out)
         out = run("--artifacts", "emu audit"); self.assertIn("x/audit.md", out); self.assertIn("y/audit.md", out)
+    def test_find_by_name(self):
+        """The Files view: every name on the Mac, and changes show up without starting again."""
+        h, run, put = self.fresh(); lib = h / "Library/Mobile Documents"
+        for p in ("Taxes 2026/receipt.pdf", "deep/a/b/my taxes.txt", "code/node_modules/taxes.js", ".hidden/taxes.md", "Library/Caches/taxes.db", "work/Quarterly_Report.pdf", "work/季報-終稿.pdf", "Tax.app/Contents/taxes",
+                  "Library/Mobile Documents/com~apple~CloudDocs/taxes-cloud.md", "Library/Mobile Documents/iCloud~md~obsidian/Documents/taxes-note.md", "Library/Mobile Documents/iCloud~md~obsidian/Data/taxes-raw.md", "Private/taxes-secret.txt", "backtrace/x", "work/Cafe\u0301.txt"):
+            (h / p).parent.mkdir(parents=True, exist_ok=True); (h / p).write_text("x")
+        s = h / "Library/Application Support/Backtrace"; s.mkdir(parents=True); (s / "config.json").write_text('{"filesSkip": ["~/Private/"]}')
+        find = lambda q: run("--find", q).replace(str(h) + "/", "").splitlines()
+        out = find("taxes"); self.assertEqual(out[0], "Taxes 2026/")
+        self.assertEqual(set(out[1:]), {"deep/a/b/my taxes.txt", "Library/Mobile Documents/com~apple~CloudDocs/taxes-cloud.md", "Library/Mobile Documents/iCloud~md~obsidian/Documents/taxes-note.md"})
+        for q, f in (("REPORT quarterly", "work/Quarterly_Report.pdf"), ("季报", "work/季報-終稿.pdf"), ("work *.pdf report", "work/Quarterly_Report.pdf"), ("back trace", "backtrace/"), ("café", "work/Cafe\u0301.txt"),
+                     ("taxes receipt", "Taxes 2026/receipt.pdf"), ("node_modules", "code/node_modules/"), (str(h) + "/work/季報-終稿.pdf", "work/季報-終稿.pdf")):
+            self.assertEqual(find(q)[:1], [f], q)
+        self.assertEqual(find("wombat"), ["Nothing found"])
+        self.assertFalse((s / "index.sqlite").exists(), "names are not written to disk")
+        p = subprocess.Popen([BIN, "--find", "-"], env={**os.environ, "BACKTRACE_HOME": str(h)}, stdin=-1, stdout=-1, text=True); self.addCleanup(lambda: (p.stdin.close(), p.wait(), p.stdout.close()))
+        p.stdout.readline()
+        def ask(q):
+            p.stdin.write(q + "\n"); p.stdin.flush(); out = []
+            while not (l := p.stdout.readline()).startswith("= "): out.append(l.strip().replace(str(h) + "/", ""))
+            return out
+        def soon(q, want):
+            end = time.time() + 10
+            while (got := ask(q)) != want and time.time() < end: time.sleep(0.1)
+            self.assertEqual(got, want, q)
+        self.assertEqual(ask("wombat"), [])
+        (h / "new/inner").mkdir(parents=True); (h / "new/inner/wombat.txt").write_text("x"); soon("wombat", ["new/inner/wombat.txt"])
+        (h / "new").rename(h / "newer"); soon("wombat", ["newer/inner/wombat.txt"])
+        (h / "newer/inner/wombat.txt").rename(h / "wombat2.txt"); soon("wombat", ["wombat2.txt"])
+        (h / "wombat2.txt").unlink(); soon("wombat", []); shutil.rmtree(h / "newer"); soon("inner", [])
+    def test_files_in_window(self):
+        h, run, put = self.fresh(); w = h / "w"; w.mkdir(); (w / "quokka.pdf").write_text("x"); (h / "quokka").mkdir(); (w / "old quokka.pdf").write_text("x")
+        self.wrote(put, A, w / "quokka.pdf"); run("--index")
+        shown = lambda *a: dict(l.split(": ", 1) for l in run("--snapshot", str(h / "s.png"), "light", *a).splitlines() if ": " in l)
+        out = shown("All", "quokka"); self.assertEqual(next(iter(out)), "Files"); self.assertEqual(set(out["Files"].split(" | ")), {str(h / "quokka"), str(w / "quokka.pdf"), str(w / "old quokka.pdf")})
+        self.assertNotIn("quokka.pdf", out.get("Artifacts", ""), "one row per file")
+        out = shown("Files", "quokka"); self.assertEqual(list(out), ["Files"]); self.assertTrue(out["Files"].startswith(str(h / "quokka") + " | "))
+        self.assertEqual(shown("Files"), {})
+        self.assertFalse(any(k.startswith("Files") for k in shown("All", "please do it")))
     def test_nothing_found(self): self.assertIn("Nothing found", self.run_("qzxwvk"))
     def test_z_incremental_and_readonly(self):
         self.assertIn("Added 0 messages", self.run_("--index")); now = self.digest(); self.assertEqual(self.before, {k: now[k] for k in self.before})

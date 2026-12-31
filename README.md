@@ -15,6 +15,7 @@ The people and files in these screenshots are made up.
 - **Searches inside files.** Many files have names like `final.md`. Backtrace also looks at the text of Markdown, web pages, PDF, Word, Excel, PowerPoint, CSV and plain text files that your agents made, and shows the passage that matched.
 - **Knows which day a report is about.** “The 30 November report” finds `2026-11-30.pdf`, or a file in a `2026-11-30` folder, even if it was made the next day.
 - **Finds files that have moved.** If a file is no longer where the agent saved it, Backtrace asks Spotlight for its name.
+- **Finds any file as you type.** The Files view covers every file and folder name on your Mac, not just what agents made. Results appear with each letter, and new, renamed or deleted files are picked up right away. If a name starts with what you typed, it also comes first in All.
 - **Shows what is running.** The Running view lists the conversations your agents have open, whether each one is working or idle, and for how long.
 - **Tells Claude accounts apart.** If you use more than one Claude account on the same Mac, each conversation shows which one it ran on, including OpenCode conversations that run through Claude.
 - **Shows what is waiting for you.** With an empty search it lists conversations that stopped on a question to you.
@@ -50,14 +51,14 @@ alias backtrace=~/Applications/Backtrace.app/Contents/MacOS/backtrace   # for th
 
 </details>
 
-The first launch reads your existing history. After that it updates in the background, with no icon in the Dock or menu bar. If the shortcut does not work, open the app again to show the window. macOS may ask for access to Documents and Downloads, which Backtrace needs to check that files still exist and to show previews.
+The first launch reads your existing history. After that it updates in the background, with no icon in the Dock or menu bar. If the shortcut does not work, open the app again to show the window. macOS may ask for access to Desktop, Documents, Downloads and iCloud Drive, which Backtrace needs to find files and to show previews.
 
 ## Keys
 
 | Key | Action |
 |---|---|
 | ⌥N | Show or hide. You can change it in Settings |
-| Tab, or ⌘1 ⌘2 ⌘3 ⌘4 | Switch between All, Artifacts, Conversations and Running |
+| Tab, or ⌘1 to ⌘5 | Switch between All, Artifacts, Conversations, Running and Files. ⇧Tab goes from All straight to Files |
 | ↩ | Open the file or resume the conversation |
 | ⌘↩ | Go to the conversation a file came from |
 | ⌘C | Copy the file path, or the handoff brief |
@@ -75,6 +76,7 @@ Agents can use the same index, so they can look for earlier work before redoing 
 backtrace "kyoto web page last week"
 backtrace --artifacts "rental"     # files only; leave out the words to list recent ones
 backtrace --handoff "kyoto"        # brief for the top match
+backtrace --find "tax receipt"     # any file or folder on this Mac, by name
 backtrace --waiting                # conversations waiting for you
 backtrace --running                # conversations the agents have open now
 ```
@@ -82,6 +84,8 @@ backtrace --running                # conversations the agents have open now
 ## Privacy
 
 Backtrace only reads the agents’ histories and never changes them. To search inside files, it reads documents your agents made or mentioned and keeps their text in its index. For documents you only opened yourself, it takes the path and time that macOS already keeps in Spotlight, not the contents. The command line lists those file names too, so an agent that runs it can see them. Its index is in `~/Library/Application Support/Backtrace/`, readable only by you. Delete that folder and it is rebuilt; you lose only your dismissals and settings.
+
+The Files view keeps names in memory only and never writes them to disk. It does not open the files; selecting one shows its preview.
 
 To tell accounts apart, Backtrace reads the plan and organisation from Claude Code’s settings file. It does not read sign-in tokens.
 
@@ -101,7 +105,8 @@ Create `config.json` in the folder above. Every key is optional.
   "backgroundFolders": ["~/agents/nightly"],
   "claudeAccounts": { "~/.claude-work": "Work" },
   "keepDeleted": false,
-  "searchInsideFiles": true
+  "searchInsideFiles": true,
+  "filesSkip": ["~/Private"]
 }
 ```
 
@@ -112,10 +117,12 @@ Create `config.json` in the folder above. Every key is optional.
 - `claudeAccounts`: your own names for Claude accounts, by settings folder. Without this, a team account shows its organisation and a personal one shows “Personal”.
 - `keepDeleted`: set to `true` to keep finding conversations you deleted in their own app.
 - `searchInsideFiles`: set to `false` to stop reading documents and remove the text already read.
+- `filesSkip`: folders the Files view leaves out, along with everything in them.
 
 ## Limits
 
 - It does not cover ChatGPT or Claude on the web, and it cannot read scanned pages or files that are only in iCloud. For very long documents it reads the first 110,000 characters or so, and for CSV files only the start.
+- The Files view covers your home folder, iCloud Drive and Applications, not external drives. It lists hidden folders, `node_modules`, `~/Library` and packages such as photo libraries, but not what is in them. It matches names, not contents. Folders whose contents are only in iCloud appear without them.
 - The Running view covers Claude Code, Codex and OpenCode, not Hermes. OpenCode conversations appear only while they are working, and disappear if nothing has been written for an hour. Second Claude accounts are found in folders named `~/.claude-…`.
 - It reads the agents’ own storage formats, which are undocumented. An update to one of them can break its reader.
 
@@ -134,6 +141,7 @@ The window test is skipped by default, because it opens and closes the real wind
 | `Words.swift` | Matches Chinese and English words for the same thing |
 | `Ingest.swift` | Reads each agent’s history |
 | `Body.swift` | Reads the text in documents, and dates in file names |
+| `Disk.swift` | Every file name on the Mac, for the Files view |
 | `Running.swift` | What is running now, and Claude accounts |
 | `Search.swift` | Ranking and handoff briefs |
 | `Store.swift` | SQLite index and settings |

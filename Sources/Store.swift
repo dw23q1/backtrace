@@ -92,6 +92,8 @@ enum Config {
     /// Search inside documents. Turning this off also removes what was read.
     static let readFiles = raw["searchInsideFiles"] as? Bool ?? true
     static let background = (raw["backgroundFolders"] as? [String] ?? []).map(full)
+    /// Folders the Files view leaves out.
+    static let skip = Set((raw["filesSkip"] as? [String] ?? []).map { full($0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0) })
     private static let ignore = (raw["ignoreFoldersContaining"] as? [String] ?? []).filter { !$0.isEmpty }
     static func ignored(_ dir: String) -> Bool { ignore.contains { dir.contains($0) } }
 }
