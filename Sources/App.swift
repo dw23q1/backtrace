@@ -9,11 +9,11 @@ nonisolated(unsafe) var launch: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
 
 enum Item: Identifiable {
-    case made(Made), talk(Talk), opened(Made), found(Made) // a file can be in several groups at once, so each needs its own ids
-    var id: String { switch self { case .made(let m): return "f" + m.path; case .opened(let m): return "o" + m.path; case .found(let m): return "d" + m.path; case .talk(let t): return "t\(t.id)" } }
+    case made(Made), talk(Talk), opened(Made), found(Made) // found: by name. An opened file can also be listed under Files, so it needs its own id
+    var id: String { switch self { case .made(let m): return "f" + m.path; case .opened(let m): return "o" + m.path; case .found(let m): return "f" + m.path; case .talk(let t): return "t\(t.id)" } }
 }
 
-enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "Artifacts", talks = "Conversations", running = "Running", files = "Files"; var id: String { rawValue } }
+enum Scope: String, CaseIterable, Identifiable { case all = "All", artifacts = "AI Artifacts", talks = "Conversations", running = "Running", files = "Files"; var id: String { rawValue } }
 
 /// The number of the newest search, readable from any queue.
 final class Turn: @unchecked Sendable { private let l = NSLock(); private var n = 0; var v: Int { get { l.lock(); defer { l.unlock() }; return n } set { l.lock(); n = newValue; l.unlock() } } }
@@ -30,12 +30,11 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
     @Published var toast = ""
     @Published var busy = false
     @Published var names = 0 // how many files and folders the Files view knows
-    @Published private var origin: Made?
     var hide: () -> Void = {}, settings: () -> Void = {}
     var items: [Item] { groups.flatMap { $0.1 } }
     var current: Item? { items.indices.contains(sel) ? items[sel] : nil }
 
-    var file: Made? { switch current { case .made(let m), .opened(let m): return m; case .found(let m): return origin?.path == m.path ? origin : m; default: return nil } }
+    var file: Made? { switch current { case .made(let m), .opened(let m), .found(let m): return m; default: return nil } }
 
     var isWaiting: Bool { if text.isEmpty, case .talk(let t) = current { return !t.need.isEmpty && !t.dismissed }; return false }
     var isDismissed: Bool { if text.isEmpty, case .talk(let t) = current { return t.dismissed }; return false }
@@ -53,6 +52,7 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
     /// File names have their own queue, so finding one never waits for a conversation search or an update.
     private let dq = DispatchQueue(label: "backtrace.disk", qos: .userInitiated)
     private nonisolated let disk = Disk()
+    private nonisolated(unsafe) var makers: Search? // its own connection, used on dq only
     func readNames() {
         let disk = disk
         dq.async { [self] in
@@ -70,17 +70,20 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
         if scope == .files { if found.turn != my { return } }
         else if !both && !(found.turn == my && found.strong) { return }
         let keep = held ?? (sel > 0 ? shownFor == my ? current?.id : nil : nil)
-        var f = found.items, g = scope != .files && (rest.turn == my || rest.typed) ? rest.groups : [] // the last results stay until new ones arrive, but the first view does not
-        if scope == .all, found.strong { // one row per file
-            let have = Set(f.map { $0.path })
-            g = g.map { n, l in (n, l.filter { if case .made(let m) = $0 { return !have.contains(m.path) }; return true }) }.filter { !$0.1.isEmpty }
-        } else if scope == .all {
-            let have = Set(g.flatMap { $0.1 }.compactMap { i -> String? in if case .made(let m) = i { return m.path }; return nil })
-            f.removeAll { have.contains($0.path) }
+        let f = found.items
+        var g = scope != .files && (rest.turn == my || rest.typed) ? rest.groups : [] // the last results stay until new ones arrive, but the first view does not
+        if scope == .files, !f.isEmpty { g = [(found.total > f.count ? "Files · \(found.total.formatted()) matches" : "Files", f.map { .found($0) })] }
+        if scope == .all, !f.isEmpty {
+            // Files found by name and files found by what is in them are one list, with one row per file
+            let at = g.firstIndex { $0.0 == "Files" }, known = at.map { g[$0].1 } ?? [], names = Set(f.map { Item.found($0).id }), byID = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let named = f.map { byID[Item.found($0).id] ?? .found($0) }, list: [Item]
+            if found.strong { list = named + known.filter { !names.contains($0.id) } } else { list = known + f.map { .found($0) }.filter { byID[$0.id] == nil } }
+            let group = (found.total > f.count ? "Files · ⌘5 for more" : "Files", list)
+            if let at { g[at] = group } else { g.append(group) }
         }
-        if !f.isEmpty {
-            let title = found.total > f.count ? "Files · \(found.total.formatted()) matches" : "Files"
-            g.insert((title, f.map { .found($0) }), at: found.strong ? 0 : g.count)
+        // A long list of conversations would push the files out of sight
+        if scope == .all, !text.isEmpty, let i = g.firstIndex(where: { $0.0 == "Conversations" }), i < g.count - 1, g[i].1.count > 3 {
+            g[i] = ("Conversations · ⌘3 for all", Array(g[i].1.prefix(3)))
         }
         groups = g; shownFor = my
         sel = keep.flatMap { h in items.firstIndex { $0.id == h } } ?? 0
@@ -111,9 +114,11 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
         if (scope == .files || scope == .all) && !raw.isEmpty {
             let disk = disk, limit = scope == .files ? 200 : 5
             if scope == .files { chips = [] }
-            dq.async {
+            dq.async { [self] in
                 guard my == self.latest.v else { return } // more has been typed since
-                let r = disk.find(raw, limit: limit)
+                var r = disk.find(raw, limit: limit)
+                if self.makers == nil { self.makers = DB(Paths.support + "/index.sqlite", readonly: true).map(Search.init) }
+                if let m = self.makers { r.found = r.found.map(m.origin) }
                 DispatchQueue.main.async { if my == self.turn { self.found = (my, r.found, r.total, r.strong); self.show(my, held: held) } }
             }
             if scope == .files { return }
@@ -137,20 +142,27 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
                     if scope == .all { mix += s.opened(limit: 3).map { (Item.opened($0), $0.opened) }; mix.sort { $0.1 > $1.1 } }
                     if !mix.isEmpty { g.append(("Recent", mix.map { $0.0 })) }
                     if !put.isEmpty { g.append(("Dismissed", put.map { .talk($0) })) }
-                    if scope == .all { let f = s.recent(limit: 6); if !f.isEmpty { g.append(("Artifacts", f.map { .made($0) })) } }
+                    if scope == .all { let f = s.recent(limit: 6); if !f.isEmpty { g.append(("Files", f.map { .made($0) })) } }
                 } else {
-                    for m in s.recent(kind: kind, limit: 80) { // group by date
+                    for m in s.recent(kind: kind, limit: 80, opened: false) { // group by date
                         let h = bucket(m.when)
                         if g.last?.0 == h { g[g.count - 1].1.append(.made(m)) } else { g.append((h, [.made(m)])) }
                     }
                 }
             } else {
-                let r = s.run(raw, limit: scope == .all ? 8 : 20, artifacts: scope == .artifacts ? 40 : scope == .all ? 6 : 0, kind: scope == .artifacts ? kind : .all)
+                let r = s.run(raw, limit: scope == .all ? 8 : 20, artifacts: scope == .artifacts ? 40 : scope == .all ? 6 : 0, kind: scope == .artifacts ? kind : .all, madeOnly: scope == .artifacts)
                 chips = [r.q.timeLabel, r.q.typeLabel].filter { !$0.isEmpty }
-                if !r.made.isEmpty { g.append(("Artifacts", r.made.map { .made($0) })) }
-                if !r.talks.isEmpty && scope != .artifacts { g.append(("Conversations", r.talks.map { .talk($0) })) }
-                // Files go first if the query names a file type or matches a file name; otherwise conversations do
-                if g.count == 2, r.q.exts.isEmpty, r.made.first?.named != true { g.reverse() }
+                // The order never changes: what is running, then conversations, then files. Naming a file type asks for a file, so then files come before conversations.
+                var talks = scope == .artifacts ? [] : r.talks
+                if scope == .all {
+                    let words = raw.lowercased().split(separator: " "), hits = Dictionary(talks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    let live = s.running().filter { $0.live!.state != .open && (hits[$0.id] != nil || Model.mentions($0, words)) }
+                    // Keep the words that matched, if the search found them
+                    if !live.isEmpty { g.append(("Running", live.map { l in var t = hits[l.id] ?? l; t.live = l.live; return .talk(t) })) }
+                    let ids = Set(live.map { $0.id }); talks.removeAll { ids.contains($0.id) }
+                }
+                if !talks.isEmpty { g.append(("Conversations", talks.map { .talk($0) })) }
+                if !r.made.isEmpty { g.insert(("Files", r.made.map { .made($0) }), at: r.q.exts.isEmpty || talks.isEmpty ? g.count : g.count - 1) }
             }
             DispatchQueue.main.async {
                 guard my == self.turn else { return }
@@ -159,10 +171,14 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
             }
         }
     }
+    private nonisolated static func mentions(_ t: Talk, _ words: [Substring]) -> Bool {
+        let all = (t.title + " " + t.cwd + " " + t.account + " " + label(t.agent) + " " + t.quote).lowercased()
+        return words.allSatisfy { all.contains($0) }
+    }
     /// One group per Claude account, including OpenCode when it runs through that account, then the other agents.
     private nonisolated static func byAccount(_ live: [Talk], _ filter: String) -> [(String, [Item])] {
         let words = filter.lowercased().split(separator: " ")
-        let shown = live.filter { t in words.allSatisfy { (t.title + " " + t.cwd + " " + t.account + " " + label(t.agent) + " " + t.quote).lowercased().contains($0) } }
+        let shown = live.filter { mentions($0, words) }
         let key = { (t: Talk) in t.account.isEmpty ? label(t.agent) : t.account }
         var names = Accounts.all.count > 1 ? Accounts.all.map { $0.name } : []
         for t in shown where !names.contains(key(t)) { names.append(key(t)) }
@@ -175,7 +191,7 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
     private var last = ""
     /// While the window is open: notices when an agent starts or stops, and keeps the minutes right.
     func poll() {
-        guard scope == .running || scope == .all && text.isEmpty else { return }
+        guard scope == .running || scope == .all else { return }
         let idleToo = scope == .running
         work { s, _ in
             let now = s.running().filter { idleToo || $0.live!.state != .open }
@@ -190,16 +206,16 @@ final class Turn: @unchecked Sendable { private let l = NSLock(); private var n 
         }
     }
     private func preview() {
-        guard let c = current else { lines = []; outputs = []; origin = nil; return }
+        guard let c = current else { lines = []; outputs = []; return }
         let id = c.id
         work { s, _ in
-            var l: [Line] = [], o: [String] = [], from: Made?
+            var l: [Line] = [], o: [String] = []
             switch c {
             case .talk(let t): l = s.around(t); o = s.files(t.id, limit: 4)
             case .made(let m), .opened(let m): if let a = s.ask(m) { l = [a] }
-            case .found(let m): from = s.origin(m); if from!.sess != 0, let a = s.ask(from!) { l = [a] }
+            case .found(let m): if m.sess != 0, let a = s.ask(m) { l = [a] }
             }
-            DispatchQueue.main.async { if self.current?.id == id { self.lines = l; self.outputs = o; self.origin = from } }
+            DispatchQueue.main.async { if self.current?.id == id { self.lines = l; self.outputs = o } }
         }
     }
     func move(_ d: Int) { let n = items.count; if n > 0 { sel = min(max(sel + d, 0), n - 1) } }
@@ -291,7 +307,7 @@ struct Field: NSViewRepresentable {
         let f = NSTextField()
         f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none
         f.font = .systemFont(ofSize: 24, weight: .regular)
-        f.placeholderString = "Search conversations, artifacts and files"
+        f.placeholderString = "Search conversations and files"
         f.setAccessibilityLabel("Search your work with AI agents")
         f.delegate = context.coordinator
         return f
@@ -359,7 +375,7 @@ struct Root: View {
             if m.busy { VStack(spacing: 12) { ProgressView(); Text("Building the index…").foregroundStyle(.secondary) } }
             else if m.scope == .files, m.names == 0 { VStack(spacing: 12) { ProgressView(); Text("Reading file names…").foregroundStyle(.secondary) } }
             else if m.scope == .files, m.text.isEmpty { ContentUnavailableView("Type part of a name", systemImage: "folder", description: Text("\(m.names.formatted()) files and folders on this Mac.")) }
-            else if m.text.isEmpty { ContentUnavailableView(m.scope == .artifacts ? "No artifacts of this type" : m.scope == .running ? "Nothing is running" : "Nothing here yet", systemImage: m.scope == .running ? "moon.zzz" : "tray") }
+            else if m.text.isEmpty { ContentUnavailableView(m.scope == .artifacts ? "No files of this type" : m.scope == .running ? "Nothing is running" : "Nothing here yet", systemImage: m.scope == .running ? "moon.zzz" : "tray") }
             else { ContentUnavailableView("No results for “\(m.text)”", systemImage: "magnifyingglass", description: Text("Try another detail you remember, such as a name, a day or a file type.")) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -372,7 +388,7 @@ struct Root: View {
                             .accessibilityAddTraits(.isHeader)
                         ForEach(Array(g.1.enumerated()), id: \.element.id) { i, it in
                             let n = m.groups.prefix(gi).reduce(0) { $0 + $1.1.count } + i
-                            Row(it: it, on: n == m.sel, badge: m.scope != .running).id(it.id)
+                            Row(it: it, on: n == m.sel, badge: m.scope != .running && m.scope != .files).id(it.id)
                                 .onTapGesture(count: 2) { m.sel = n; m.open() }
                                 .simultaneousGesture(TapGesture().onEnded { m.sel = n })
                         }
@@ -435,7 +451,7 @@ struct Shell: ViewModifier {
 }
 
 struct Row: View {
-    let it: Item, on: Bool, badge: Bool // the Running view already groups by account
+    let it: Item, on: Bool, badge: Bool // off in Running, which already groups by account, and in Files, which always says where a file is
     var body: some View {
         HStack(spacing: 11) {
             icon.frame(width: 30, height: 30)
@@ -446,7 +462,7 @@ struct Row: View {
                     line("\(m.whenText) · \(m.talk.isEmpty ? "Local file" : m.talk)")
                 case .found(let m):
                     Text(m.name).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    line(place(m.path)).truncationMode(.middle)
+                    if m.talk.isEmpty || !badge { line(place(m.path)).truncationMode(.middle) } else { line("\(m.whenText) · \(m.talk)") }
                 case .talk(let t):
                     HStack(spacing: 6) {
                         Text(t.title).font(.body.weight(.medium)).lineLimit(1); Spacer(minLength: 0)
@@ -600,7 +616,7 @@ struct Preview: View {
         }
         if !m.outputs.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Artifacts").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Files").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(m.outputs, id: \.self) { p in
                     let web = p.hasPrefix("http")
                     Button { m.openFile(p) } label: {
@@ -739,7 +755,7 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     withExtendedLifetime(d) { app.run() }
 }
 
-/// For checks: renders the interface to an image. --snapshot out.png light|dark [All|Artifacts|Conversations|Running|Files] [query]
+/// For checks: renders the interface to an image. --snapshot out.png light|dark [All|"AI Artifacts"|Conversations|Running|Files] [query]
 @MainActor func snapshot(_ out: String, _ rest: [String]) {
     let m = Model(), w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.borderless], backing: .buffered, defer: false)
     w.appearance = NSAppearance(named: rest[0] == "dark" ? .darkAqua : .aqua)
@@ -783,8 +799,8 @@ let hots = [Hot(name: "⌥N", code: kVK_ANSI_N, mods: optionKey), Hot(name: "⌃
     press(kVK_ANSI_D, "d", .command); check("dismiss", d.m.items.count < w || d.m.groups.first?.0.hasPrefix("Waiting for you") != true)
     press(kVK_ANSI_Z, "z", .command); check("undo-dismiss", d.m.groups.first?.0.hasPrefix("Waiting for you") == true && d.m.items.count == w)
     for _ in 0..<12 where d.m.isWaiting { d.m.dismiss(); spin(0.3) }
-    let seen = d.m.groups.map { $0.0 }; if seen != ["Recent", "Artifacts"] { print("saw \(seen), scope \(d.m.scope), text '\(d.m.text)', visible \(d.panel.isVisible)") }
-    check("recent-without-waiting", seen == ["Recent", "Artifacts"] && Set(d.m.items.map { $0.id }).count == d.m.items.count)
+    let seen = d.m.groups.map { $0.0 }; if seen != ["Recent", "Files"] { print("saw \(seen), scope \(d.m.scope), text '\(d.m.text)', visible \(d.panel.isVisible)") }
+    check("recent-without-waiting", seen == ["Recent", "Files"] && Set(d.m.items.map { $0.id }).count == d.m.items.count)
     press(kVK_Tab, "\t"); check("tab-artifacts", d.m.scope == .artifacts && d.m.items.contains { if case .made = $0 { return true }; return false } && !d.m.items.contains { if case .talk = $0 { return true }; return false })
     d.m.kind = .sheet; spin(0.3); check("kind-filter", d.m.items.isEmpty); d.m.kind = .all
     press(kVK_ANSI_3, "3", .command); check("cmd3-talks", d.m.scope == .talks && d.m.groups.contains { $0.0 == "Recent" }); press(kVK_ANSI_1, "1", .command)

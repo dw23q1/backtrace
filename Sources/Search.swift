@@ -153,7 +153,7 @@ final class Search {
     }
     private struct Hit { var sess: Int; var ts: Double; var role: String; var len: Int; var w: [Double] }
 
-    func run(_ raw: String, limit: Int = 8, artifacts: Int = 6, kind: Kind = .all, now: Date = Date()) -> (q: Query, talks: [Talk], made: [Made]) {
+    func run(_ raw: String, limit: Int = 8, artifacts: Int = 6, kind: Kind = .all, madeOnly: Bool = false, now: Date = Date()) -> (q: Query, talks: [Talk], made: [Made]) {
         let q = Query(raw, now: now)
         if q.isEmpty { return (q, [], []) }
         let total = Double(max(1, db.one("SELECT count(*) FROM doc")))
@@ -266,6 +266,7 @@ final class Search {
         var best: [String: Made] = [:]
         db.run("SELECT f.path,f.name,f.ext,u.sess,u.ts,u.made FROM file f JOIN used u ON u.file=f.id UNION ALL SELECT path,name,ext,0,at,0 FROM opened") { r in
             let path = r.str(0), name = r.str(1), ext = r.str(2), s = r.int(3), ts = r.dbl(4)
+            if madeOnly && r.int(5) != 1 { return }
             if !q.exts.isEmpty && !q.exts.contains(ext) { return }
             if kind != .all && !kind.exts.contains(ext) { return }
             let set = self.tokens(name), dir = path.hasPrefix("http") ? [] : self.tokens(((path as NSString).deletingLastPathComponent as NSString).lastPathComponent)
@@ -425,7 +426,7 @@ final class Search {
         db.run("SELECT u.sess,s.title,s.agent,u.ts FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.name=? AND u.made=1 ORDER BY u.ts DESC LIMIT 1", [m.name]) { b.sess = $0.int(0); b.talk = $0.str(1); b.agent = $0.str(2); if b.ts == 0 { b.ts = $0.dbl(3) } }
         m = b
     }
-    func recent(kind: Kind? = nil, limit: Int = 6) -> [Made] {
+    func recent(kind: Kind? = nil, limit: Int = 6, opened withOpened: Bool = true) -> [Made] {
         var out: [Made] = [], seen = Set<String>()
         // The first page shows finished files only; the Artifacts page adds notes and images
         let good = (kind?.exts ?? ["html", "pdf", "docx", "xlsx", "pptx", "mp3", "mp4", "zip", "csv"]).map { "'\($0)'" }.joined(separator: ",")
@@ -437,6 +438,7 @@ final class Search {
             out.append(Made(path: p, name: shown, ext: r.str(2), ts: r.dbl(3), sess: r.int(4), talk: r.str(5), agent: r.str(6)))
         }
         for i in out.indices { borrow(&out[i]) }
+        if !withOpened { return out }
         // An opened file moves up to the time it was opened. One copy of each name is enough, as above.
         for o in opened(kind: kind ?? .all, limit: limit).reversed() {
             if let i = out.firstIndex(where: { $0.path == o.path }) { out[i].opened = o.opened }
@@ -499,7 +501,7 @@ final class Search {
     /// The conversation that made a file found by name, if there was one.
     func origin(_ m: Made) -> Made {
         var o = m
-        db.run("SELECT u.sess,u.ts,s.title,s.agent FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.path=? ORDER BY u.made DESC,u.ts LIMIT 1", [m.path]) { o.sess = $0.int(0); o.ts = $0.dbl(1); o.talk = $0.str(2); o.agent = $0.str(3) }
+        db.run("SELECT u.sess,u.ts,s.title,s.agent FROM used u JOIN file f ON f.id=u.file JOIN sess s ON s.id=u.sess WHERE f.path=? AND u.made=1 ORDER BY u.ts LIMIT 1", [m.path]) { o.sess = $0.int(0); o.ts = $0.dbl(1); o.talk = $0.str(2); o.agent = $0.str(3) }
         return o
     }
     /// What you asked for when this file was made.

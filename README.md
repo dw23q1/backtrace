@@ -15,16 +15,16 @@ The people and files in these screenshots are made up.
 - **Searches inside files.** Many files have names like `final.md`. Backtrace also looks at the text of Markdown, web pages, PDF, Word, Excel, PowerPoint, CSV and plain text files that your agents made, and shows the passage that matched.
 - **Knows which day a report is about.** “The 30 November report” finds `2026-11-30.pdf`, or a file in a `2026-11-30` folder, even if it was made the next day.
 - **Finds files that have moved.** If a file is no longer where the agent saved it, Backtrace asks Spotlight for its name.
-- **Finds any file as you type.** The Files view covers every file and folder name on your Mac, not just what agents made. Results appear with each letter, and new, renamed or deleted files are picked up right away. If a name starts with what you typed, it also comes first in All.
-- **Shows what is running.** The Running view lists the conversations your agents have open, whether each one is working or idle, and for how long.
+- **Finds any file as you type.** The Files view covers every file and folder name on your Mac, not just what agents made. Results appear with each letter, and new, renamed or deleted files are picked up right away. In All, they share one list with files found by what is in them, and each file appears once.
+- **Shows what is running.** The Running view lists the conversations your agents have open, whether each one is working or idle, and for how long. In All, conversations an agent is working on now always come first, then other conversations, then files.
 - **Tells Claude accounts apart.** If you use more than one Claude account on the same Mac, each conversation shows which one it ran on, including OpenCode conversations that run through Claude.
 - **Shows what is waiting for you.** With an empty search it lists conversations that stopped on a question to you.
-- **Keeps what you opened at hand.** Documents you opened in the last 30 days, in any app, appear in Recent and Artifacts by the time you opened them, even if no agent made them.
+- **Keeps what you opened at hand.** Documents you opened in the last 30 days, in any app, appear in All by the time you opened them, even if no agent made them.
 - **Hands work to another agent.** ⌘C copies a conversation as a short Markdown brief: what you asked for, the latest conclusions, the files, and the command to resume it.
 
-![The Artifacts view lists every file the agents made, grouped by date](docs/artifacts.png)
+![The AI Artifacts view lists every file the agents made, grouped by date](docs/artifacts.png)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png"><img src="docs/home.png" alt="The first view: conversations waiting for a reply, recent conversations, then recent artifacts"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.png"><img src="docs/home.png" alt="The first view: conversations waiting for a reply, recent conversations, then recent files"></picture>
 
 ## Install
 
@@ -58,7 +58,7 @@ The first launch reads your existing history. After that it updates in the backg
 | Key | Action |
 |---|---|
 | ⌥N | Show or hide. You can change it in Settings |
-| Tab, or ⌘1 to ⌘5 | Switch between All, Artifacts, Conversations, Running and Files. ⇧Tab goes from All straight to Files |
+| Tab, or ⌘1 to ⌘5 | Switch between All, AI Artifacts, Conversations, Running and Files. ⇧Tab goes from All straight to Files |
 | ↩ | Open the file or resume the conversation |
 | ⌘↩ | Go to the conversation a file came from |
 | ⌘C | Copy the file path, or the handoff brief |
@@ -110,7 +110,7 @@ Create `config.json` in the folder above. Every key is optional.
 }
 ```
 
-- `deliveryFolder`: files here always count as artifacts.
+- `deliveryFolder`: files here always count as AI artifacts.
 - `movedFolders`: where old paths live now, for example after changing computers.
 - `ignoreFoldersContaining`: skip conversations started in matching folders.
 - `backgroundFolders`: rank automated conversations lower and keep them out of the first view. OpenCode only.

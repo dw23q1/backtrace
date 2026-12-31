@@ -145,7 +145,8 @@ class Backtrace(unittest.TestCase):
             shown = dict(l.split(": ", 1) for l in self.run_("--snapshot", str(self.home / "s.png"), "light").splitlines() if ": " in l)
             self.assertTrue(shown["Recent"].startswith("租约扫描.pdf (Opened today) | 课程精华.html (Opened today) | "), shown)
             self.assertGreaterEqual(shown["Recent"].count(" | "), 4, shown)  # conversations keep their places
-            self.assertTrue(shown["Artifacts"].startswith("租约扫描.pdf"), shown)
+            self.assertTrue(shown["Files"].startswith("租约扫描.pdf"), shown)
+            self.assertNotIn("租约扫描", self.run_("--snapshot", str(self.home / "s.png"), "light", "AI Artifacts")); self.assertNotIn("租约扫描", self.run_("--snapshot", str(self.home / "s.png"), "light", "AI Artifacts", "租约扫描"))
         finally: d.execute("DELETE FROM opened"); d.commit(); d.close(); mine.unlink(); old.unlink()
     def fresh(self):
         """A separate fake home, for tests that change or delete histories."""
@@ -270,11 +271,15 @@ class Backtrace(unittest.TestCase):
         h, run, put = self.fresh(); w = h / "w"; w.mkdir(); (w / "quokka.pdf").write_text("x"); (h / "quokka").mkdir(); (w / "old quokka.pdf").write_text("x")
         self.wrote(put, A, w / "quokka.pdf"); run("--index")
         shown = lambda *a: dict(l.split(": ", 1) for l in run("--snapshot", str(h / "s.png"), "light", *a).splitlines() if ": " in l)
-        out = shown("All", "quokka"); self.assertEqual(next(iter(out)), "Files"); self.assertEqual(set(out["Files"].split(" | ")), {str(h / "quokka"), str(w / "quokka.pdf"), str(w / "old quokka.pdf")})
-        self.assertNotIn("quokka.pdf", out.get("Artifacts", ""), "one row per file")
+        out = shown("All", "quokka"); self.assertEqual(list(out), ["Files"]); names = out["Files"].split(" | "); self.assertEqual(names[0], str(h / "quokka")); self.assertEqual(len(names), 3, names); self.assertEqual(sum("/quokka.pdf" in n or n.startswith("quokka.pdf (") for n in names), 1, "one row per file")
+        for i in range(5): put("%08d-0000-4000-8000-00000000000b" % i, ("user", f"quokka talk {i}", 1))
+        run("--index"); many = shown("All", "quokka"); self.assertEqual(list(many)[:2], ["Conversations · ⌘3 for all", "Files"]); self.assertEqual(many["Conversations · ⌘3 for all"].count(" | "), 2)
+        self.assertEqual(shown("Conversations", "quokka")["Conversations"].count(" | "), 4)
+        (w / "notes.md").write_text("numbat census"); self.wrote(put, B, w / "notes.md"); run("--index"); (h / "numbat").mkdir()
+        out = shown("All", "numbat"); self.assertEqual(out["Files"].split(" | ")[0], str(h / "numbat")); self.assertIn("notes.md (", out["Files"], "found by what is in it, in the same list")
         out = shown("Files", "quokka"); self.assertEqual(list(out), ["Files"]); self.assertTrue(out["Files"].startswith(str(h / "quokka") + " | "))
         self.assertEqual(shown("Files"), {})
-        self.assertFalse(any(k.startswith("Files") for k in shown("All", "please do it")))
+        self.assertNotIn(str(h / "quokka"), shown("All", "please do it").get("Files", ""))
     def test_nothing_found(self): self.assertIn("Nothing found", self.run_("qzxwvk"))
     def test_z_incremental_and_readonly(self):
         self.assertIn("Added 0 messages", self.run_("--index")); now = self.digest(); self.assertEqual(self.before, {k: now[k] for k in self.before})

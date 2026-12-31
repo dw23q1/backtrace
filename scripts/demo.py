@@ -69,7 +69,7 @@ def build(h):
     d.execute("INSERT INTO messages VALUES(2,'h1','assistant','The bond of $2,560 is due when you sign the lease.',NULL,?)", (NOW - 3 * DAY + 60,)); d.commit(); d.close()
 
 
-SHOTS = [("home", "light", "All"), ("home-dark", "dark", "All"), ("artifacts", "light", "Artifacts"), ("search", "light", "All", "that Kyoto web page from last week")]
+SHOTS = [("home", "light", "All"), ("home-dark", "dark", "All"), ("artifacts", "light", "AI Artifacts"), ("search", "light", "All", "that Kyoto web page from last week")]
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         build(pathlib.Path(tmp)); env = {**os.environ, "BACKTRACE_HOME": tmp}; DOCS.mkdir(exist_ok=True)

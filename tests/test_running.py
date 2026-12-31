@@ -36,6 +36,14 @@ class Running(unittest.TestCase):
         out = self.run_("--running").splitlines()
         self.assertEqual([l.split("\t")[:3] for l in out], [["Working · 5 min", "Claude (Personal)", "wombat menu"], ["Needs you", "Claude (Personal)", "numbat email"], ["Idle · 5 min", "Claude (Harbour Café)", "quokka invoice"]])
 
+    def test_running_comes_first_in_all(self):
+        self.claude(".claude", 1, "wombat menu", "busy"); self.claude(".claude", 2, "wombat invoice"); self.claude(".claude", 3, "wombat email", "idle"); self.claude(".claude", 4, "numbat", "busy")
+        (self.home / "wombat.pdf").write_text("x"); self.run_("--index")
+        shown = lambda *q: [l.split(": ", 1) for l in self.run_("--snapshot", str(self.home / "s.png"), "light", "All", *q).splitlines() if ": " in l]
+        out = shown("wombat"); self.assertEqual([g for g, _ in out], ["Running", "Conversations", "Files"])
+        self.assertEqual(out[0][1], "wombat menu (Working · 5 min)"); self.assertNotIn("wombat menu", out[1][1]); self.assertIn("wombat email", out[1][1])
+        self.assertEqual(shown()[0][0], "Running")
+
     def test_sessions_that_ended_are_not_running(self):
         gone = subprocess.Popen(["/usr/bin/true"]); gone.wait()
         self.claude(".claude", 1, "crashed", "busy", pid=gone.pid)
